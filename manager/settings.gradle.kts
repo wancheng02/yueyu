@@ -18,5 +18,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "越狱"
+rootProject.name = "yueyu"
 include(":app")
