@@ -41,6 +41,12 @@ object StealthStore {
     /** 首次自动进入隐藏模式是否已尝试过（失败则下次启动重试）。 */
     private const val KEY_INIT = "init_done"
 
+    /** 幽灵模式：图标和磁贴都不留，唯一入口是音量键序列。 */
+    private const val KEY_GHOST = "ghost"
+
+    /** 幽灵模式的音量键序列，逗号分隔，如 "down,down,down"。 */
+    private const val KEY_TRIGGER_SEQ = "trigger_seq"
+
     const val ALIAS_CLASS = "yueyu.kernelsu.stealth.LauncherAlias"
     const val TILE_CLASS = "yueyu.kernelsu.stealth.StealthTile"
 
@@ -51,6 +57,19 @@ object StealthStore {
 
     fun setOn(c: Context, on: Boolean) {
         prefs(c).edit().putBoolean(KEY_TILE_ON, on).apply()
+    }
+
+    fun isGhost(c: Context): Boolean = prefs(c).getBoolean(KEY_GHOST, false)
+
+    fun setGhost(c: Context, on: Boolean) {
+        prefs(c).edit().putBoolean(KEY_GHOST, on).apply()
+    }
+
+    fun triggerSeq(c: Context): String =
+        prefs(c).getString(KEY_TRIGGER_SEQ, "down,down,down") ?: "down,down,down"
+
+    fun setTriggerSeq(c: Context, seq: String) {
+        prefs(c).edit().putString(KEY_TRIGGER_SEQ, seq).apply()
     }
 
     fun isEntryHintShown(c: Context): Boolean = prefs(c).getBoolean(KEY_HINT, false)

@@ -9,6 +9,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import yueyu.kernelsu.data.repository.SettingsRepositoryImpl
+import yueyu.kernelsu.stealth.GhostTrigger
 import yueyu.kernelsu.stealth.StealthStore
 import yueyu.kernelsu.ui.viewmodel.SuperUserViewModel
 import okhttp3.Cache
@@ -50,6 +51,12 @@ class KernelSUApplication : Application(), ViewModelStoreOwner {
         // 再按「磁贴是否真的在控制中心」决定图标去留。顺序不能反——
         // 先判图标会因为还没磁贴而把图标放出来。
         Thread {
+            // 幽灵模式优先级最高：图标和磁贴都不许回来，只保证按键监听在跑。
+            if (StealthStore.isGhost(this)) {
+                runCatching { GhostTrigger.ensureRunning(this) }
+                    .onFailure { android.util.Log.w("KernelSUApplication", "ensureRunning", it) }
+                return@Thread
+            }
             runCatching { StealthStore.autoEnableOnce(this) }
                 .onFailure { android.util.Log.w("KernelSUApplication", "autoEnableOnce", it) }
             runCatching { StealthStore.enforceIconState(this) }

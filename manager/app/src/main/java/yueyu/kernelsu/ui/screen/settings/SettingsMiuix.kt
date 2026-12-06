@@ -1,8 +1,5 @@
 package yueyu.kernelsu.ui.screen.settings
 
-import android.os.Build
-import android.os.Handler
-import android.os.Looper
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -35,7 +32,6 @@ import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.SystemUpdateAlt
 import androidx.compose.material.icons.rounded.VerifiedUser
-import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -55,7 +51,6 @@ import yueyu.kernelsu.ui.component.KsuIsValid
 import yueyu.kernelsu.ui.component.dialog.rememberLoadingDialog
 import yueyu.kernelsu.ui.component.miuix.SendLogDialog
 import yueyu.kernelsu.ui.component.uninstalldialog.UninstallDialog
-import yueyu.kernelsu.stealth.StealthStore
 import yueyu.kernelsu.ui.theme.LocalEnableBlur
 import yueyu.kernelsu.ui.util.BlurredBar
 import yueyu.kernelsu.ui.util.rememberBlurBackdrop
@@ -187,8 +182,6 @@ fun SettingPagerMiuix(
                             onClick = actions.onOpenTheme
                         )
                     }
-
-                    StealthSettingsCardMiuix()
 
                     KsuIsValid {
                         Card(
@@ -496,50 +489,3 @@ fun SettingPagerMiuix(
     }
 }
 
-/**
- * 隐藏模式开关（Miuix 版）：开 = 控制中心加磁贴（校验成功）后藏桌面图标；
- * 关 = 还图标、撤磁贴。su/系统设置写入绝不在 UI 线程。
- */
-@Composable
-private fun StealthSettingsCardMiuix() {
-    val context = LocalContext.current
-    var stealthBusy by remember { mutableStateOf(false) }
-    var stealthOn by rememberSaveable { mutableStateOf(StealthStore.isIconHidden(context)) }
-    Card(
-        modifier = Modifier
-            .padding(top = 12.dp)
-            .fillMaxWidth(),
-    ) {
-        SwitchPreference(
-            title = stringResource(id = R.string.settings_stealth),
-            summary = stringResource(
-                id = when {
-                    stealthOn -> R.string.settings_stealth_on_summary
-                    StealthStore.isOn(context) -> R.string.settings_stealth_failed
-                    else -> R.string.settings_stealth_off_summary
-                }
-            ),
-            startAction = {
-                Icon(
-                    Icons.Rounded.VisibilityOff,
-                    modifier = Modifier.padding(end = 6.dp),
-                    contentDescription = stringResource(id = R.string.settings_stealth),
-                    tint = colorScheme.onBackground
-                )
-            },
-            enabled = Build.VERSION.SDK_INT >= 33 && !stealthBusy,
-            checked = stealthOn,
-            onCheckedChange = { target ->
-                if (stealthBusy) return@SwitchPreference
-                stealthBusy = true
-                Thread {
-                    val ok = StealthStore.applyStealth(context, target)
-                    Handler(Looper.getMainLooper()).post {
-                        stealthOn = if (target) ok else false
-                        stealthBusy = false
-                    }
-                }.start()
-            }
-        )
-    }
-}

@@ -86,6 +86,7 @@ import yueyu.kernelsu.ui.screen.module.ModulePager
 import yueyu.kernelsu.ui.screen.modulerepo.ModuleRepoDetailScreen
 import yueyu.kernelsu.ui.screen.modulerepo.ModuleRepoScreen
 import yueyu.kernelsu.ui.screen.settings.SettingPager
+import yueyu.kernelsu.ui.screen.stealth.StealthPager
 import yueyu.kernelsu.ui.screen.sulog.SulogScreen
 import yueyu.kernelsu.ui.screen.superuser.SuperUserPager
 import yueyu.kernelsu.ui.screen.template.AppProfileTemplateScreen
@@ -411,6 +412,7 @@ fun MainScreen(
                         1 -> if (contentReady || isCurrentPage) SuperUserPager(navController, bottomInnerPadding, isCurrentPage)
                         2 -> if (contentReady || isCurrentPage) ModulePager(bottomInnerPadding, isCurrentPage)
                         3 -> if (contentReady || isCurrentPage) SettingPager(navController, bottomInnerPadding, isCurrentPage)
+                        4 -> if (contentReady || isCurrentPage) StealthPager(bottomInnerPadding)
                     }
                 }
             }

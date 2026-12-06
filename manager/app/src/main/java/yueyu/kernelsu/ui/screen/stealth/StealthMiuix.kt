@@ -1,0 +1,225 @@
+package yueyu.kernelsu.ui.screen.stealth
+
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.add
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Hearing
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import yueyu.kernelsu.R
+import yueyu.kernelsu.stealth.GhostTrigger
+import yueyu.kernelsu.stealth.StealthStore
+import yueyu.kernelsu.ui.theme.LocalEnableBlur
+import yueyu.kernelsu.ui.util.BlurredBar
+import yueyu.kernelsu.ui.util.rememberBlurBackdrop
+import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
+import top.yukonga.miuix.kmp.basic.Scaffold
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TopAppBar
+import top.yukonga.miuix.kmp.blur.layerBackdrop
+import top.yukonga.miuix.kmp.preference.OverlayDropdownPreference
+import top.yukonga.miuix.kmp.preference.SwitchPreference
+import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
+import top.yukonga.miuix.kmp.utils.overScrollVertical
+import top.yukonga.miuix.kmp.utils.scrollEndHaptic
+
+/**
+ * 隐藏页（Miuix 版）。
+ *
+ * 分两块，各自一张卡片：
+ * 1. 磁贴隐藏 —— 藏图标，控制中心留磁贴当入口。
+ * 2. 音量键隐藏 —— 磁贴也撤掉，改用音量键序列唤出。
+ *
+ * 所有写入都是 root 操作，统一丢到 Thread 里跑，结果回主线程再改 UI 状态。
+ */
+@Composable
+fun StealthPagerMiuix(bottomInnerPadding: Dp) {
+    val context = LocalContext.current
+    val scrollBehavior = MiuixScrollBehavior()
+    val backdrop = rememberBlurBackdrop(LocalEnableBlur.current)
+    val barColor = if (backdrop != null) Color.Transparent else colorScheme.surface
+    var busy by remember { mutableStateOf(false) }
+    var stealthOn by rememberSaveable { mutableStateOf(StealthStore.isIconHidden(context)) }
+    var ghostOn by rememberSaveable { mutableStateOf(StealthStore.isGhost(context)) }
+    var seq by rememberSaveable { mutableStateOf(StealthStore.triggerSeq(context)) }
+    val labels = GhostTrigger.PRESETS.map { it.second }
+
+    fun run(action: () -> Boolean, after: (Boolean) -> Unit) {
+        if (busy) return
+        busy = true
+        Thread {
+            val ok = action()
+            Handler(Looper.getMainLooper()).post {
+                after(ok)
+                busy = false
+            }
+        }.start()
+    }
+
+    Scaffold(
+        topBar = {
+            BlurredBar(backdrop) {
+                TopAppBar(
+                    color = barColor,
+                    title = stringResource(R.string.stealth),
+                    scrollBehavior = scrollBehavior,
+                )
+            }
+        },
+        popupHost = { },
+        contentWindowInsets = WindowInsets.systemBars.add(WindowInsets.displayCutout)
+            .only(WindowInsetsSides.Horizontal),
+    ) { innerPadding ->
+        Box(modifier = if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .scrollEndHaptic()
+                    .overScrollVertical()
+                    .nestedScroll(scrollBehavior.nestedScrollConnection)
+                    .padding(horizontal = 12.dp),
+                contentPadding = innerPadding,
+                overscrollEffect = null,
+            ) {
+                item {
+                    GroupLabel(
+                        text = stringResource(id = R.string.stealth_tile_group),
+                        modifier = Modifier.padding(start = 6.dp, top = 14.dp, bottom = 6.dp),
+                    )
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        SwitchPreference(
+                            title = stringResource(id = R.string.settings_stealth),
+                            summary = stringResource(
+                                id = when {
+                                    ghostOn -> R.string.settings_ghost_on_summary
+                                    stealthOn -> R.string.settings_stealth_on_summary
+                                    StealthStore.isOn(context) -> R.string.settings_stealth_failed
+                                    else -> R.string.settings_stealth_off_summary
+                                }
+                            ),
+                            startAction = {
+                                Icon(
+                                    Icons.Rounded.VisibilityOff,
+                                    modifier = Modifier.padding(end = 6.dp),
+                                    contentDescription = stringResource(id = R.string.settings_stealth),
+                                    tint = colorScheme.onBackground,
+                                )
+                            },
+                            enabled = Build.VERSION.SDK_INT >= 33 && !busy && !ghostOn,
+                            checked = stealthOn && !ghostOn,
+                            onCheckedChange = { target ->
+                                run({ StealthStore.applyStealth(context, target) }) { ok ->
+                                    stealthOn = if (target) ok else false
+                                }
+                            },
+                        )
+                    }
+                }
+
+                item {
+                    GroupLabel(
+                        text = stringResource(id = R.string.stealth_ghost_group),
+                        modifier = Modifier.padding(start = 6.dp, top = 18.dp, bottom = 6.dp),
+                    )
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        SwitchPreference(
+                            title = stringResource(id = R.string.settings_ghost),
+                            summary = stringResource(
+                                id = if (ghostOn) R.string.settings_ghost_on_summary
+                                else R.string.settings_ghost_off_summary
+                            ),
+                            startAction = {
+                                Icon(
+                                    Icons.Rounded.Hearing,
+                                    modifier = Modifier.padding(end = 6.dp),
+                                    contentDescription = stringResource(id = R.string.settings_ghost),
+                                    tint = colorScheme.onBackground,
+                                )
+                            },
+                            enabled = !busy,
+                            checked = ghostOn,
+                            onCheckedChange = { target ->
+                                run({ GhostTrigger.apply(context, target, seq) }) { ok ->
+                                    ghostOn = if (target) ok else false
+                                    stealthOn = StealthStore.isIconHidden(context)
+                                }
+                            },
+                        )
+                        if (ghostOn) {
+                            OverlayDropdownPreference(
+                                title = stringResource(id = R.string.settings_ghost_trigger),
+                                summary = stringResource(id = R.string.settings_ghost_trigger_summary),
+                                items = labels,
+                                startAction = {
+                                    Icon(
+                                        Icons.Rounded.Tune,
+                                        modifier = Modifier.padding(end = 6.dp),
+                                        contentDescription = stringResource(id = R.string.settings_ghost_trigger),
+                                        tint = colorScheme.onBackground,
+                                    )
+                                },
+                                enabled = !busy,
+                                selectedIndex = GhostTrigger.presetIndex(seq),
+                                onSelectedIndexChange = { index ->
+                                    val next = GhostTrigger.PRESETS[index].first
+                                    seq = next
+                                    // 换组合必须重装脚本并重启监听，否则旧序列仍在生效。
+                                    run({ GhostTrigger.apply(context, true, next) }) { ok ->
+                                        if (!ok) seq = StealthStore.triggerSeq(context)
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+
+                item {
+                    Spacer(Modifier.height(bottomInnerPadding + 12.dp))
+                }
+            }
+        }
+    }
+}
+
+/** 分组标题：弱化色、小号，和卡片一起构成「标题 + 卡片」的分块感。 */
+@Composable
+private fun GroupLabel(text: String, modifier: Modifier = Modifier) {
+    Text(
+        text = text,
+        modifier = modifier,
+        fontSize = 13.sp,
+        fontWeight = FontWeight.Medium,
+        color = colorScheme.onSurfaceVariantSummary,
+    )
+}

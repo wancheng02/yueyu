@@ -1,0 +1,167 @@
+package yueyu.kernelsu.ui.screen.stealth
+
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Hearing
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.LargeFlexibleTopAppBar
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberTopAppBarState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import yueyu.kernelsu.R
+import yueyu.kernelsu.stealth.GhostTrigger
+import yueyu.kernelsu.stealth.StealthStore
+import yueyu.kernelsu.ui.component.material.ExpressiveScaffold
+import yueyu.kernelsu.ui.component.material.SegmentedColumn
+import yueyu.kernelsu.ui.component.material.SegmentedDropdownItem
+import yueyu.kernelsu.ui.component.material.SegmentedSwitchItem
+import yueyu.kernelsu.ui.component.material.expressiveTopAppBarColors
+
+/**
+ * 隐藏页（Material 版）。
+ *
+ * 分两块：
+ * 1. 磁贴隐藏 —— 藏图标，控制中心留磁贴当入口。
+ * 2. 音量键隐藏 —— 磁贴也撤掉，改用音量键序列唤出。
+ *
+ * 所有写入都是 root 操作，统一丢到 Thread 里跑，结果回主线程再改 UI 状态。
+ */
+@Composable
+fun StealthPagerMaterial(bottomInnerPadding: Dp) {
+    val context = LocalContext.current
+    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior(rememberTopAppBarState())
+    var busy by remember { mutableStateOf(false) }
+    var stealthOn by rememberSaveable { mutableStateOf(StealthStore.isIconHidden(context)) }
+    var ghostOn by rememberSaveable { mutableStateOf(StealthStore.isGhost(context)) }
+    var seq by rememberSaveable { mutableStateOf(StealthStore.triggerSeq(context)) }
+    val labels = GhostTrigger.PRESETS.map { it.second }
+
+    fun run(action: () -> Boolean, after: (Boolean) -> Unit) {
+        if (busy) return
+        busy = true
+        Thread {
+            val ok = action()
+            Handler(Looper.getMainLooper()).post {
+                after(ok)
+                busy = false
+            }
+        }.start()
+    }
+
+    ExpressiveScaffold(
+        topBar = {
+            LargeFlexibleTopAppBar(
+                title = { Text(stringResource(id = R.string.stealth)) },
+                colors = expressiveTopAppBarColors(),
+                scrollBehavior = scrollBehavior,
+                windowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
+            )
+        },
+        contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
+    ) { paddingValues ->
+        Column(
+            modifier = Modifier
+                .padding(paddingValues)
+                .nestedScroll(scrollBehavior.nestedScrollConnection)
+                .verticalScroll(rememberScrollState()),
+        ) {
+            SegmentedColumn(
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 13.dp),
+                title = stringResource(id = R.string.stealth_tile_group),
+                content = listOf {
+                    SegmentedSwitchItem(
+                        icon = Icons.Filled.VisibilityOff,
+                        title = stringResource(id = R.string.settings_stealth),
+                        summary = stringResource(
+                            id = when {
+                                ghostOn -> R.string.settings_ghost_on_summary
+                                stealthOn -> R.string.settings_stealth_on_summary
+                                StealthStore.isOn(context) -> R.string.settings_stealth_failed
+                                else -> R.string.settings_stealth_off_summary
+                            }
+                        ),
+                        checked = stealthOn && !ghostOn,
+                        enabled = Build.VERSION.SDK_INT >= 33 && !busy && !ghostOn,
+                        onCheckedChange = { target ->
+                            run({ StealthStore.applyStealth(context, target) }) { ok ->
+                                stealthOn = if (target) ok else false
+                            }
+                        },
+                    )
+                },
+            )
+
+            SegmentedColumn(
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 13.dp),
+                title = stringResource(id = R.string.stealth_ghost_group),
+                content = buildList {
+                    add {
+                        SegmentedSwitchItem(
+                            icon = Icons.Filled.Hearing,
+                            title = stringResource(id = R.string.settings_ghost),
+                            summary = stringResource(
+                                id = if (ghostOn) R.string.settings_ghost_on_summary
+                                else R.string.settings_ghost_off_summary
+                            ),
+                            checked = ghostOn,
+                            enabled = !busy,
+                            onCheckedChange = { target ->
+                                run({ GhostTrigger.apply(context, target, seq) }) { ok ->
+                                    ghostOn = if (target) ok else false
+                                    stealthOn = StealthStore.isIconHidden(context)
+                                }
+                            },
+                        )
+                    }
+                    if (ghostOn) {
+                        add {
+                            SegmentedDropdownItem(
+                                icon = Icons.Filled.Tune,
+                                title = stringResource(id = R.string.settings_ghost_trigger),
+                                summary = stringResource(id = R.string.settings_ghost_trigger_summary),
+                                items = labels,
+                                enabled = !busy,
+                                selectedIndex = GhostTrigger.presetIndex(seq),
+                                onItemSelected = { index ->
+                                    val next = GhostTrigger.PRESETS[index].first
+                                    seq = next
+                                    // 换组合必须重装脚本并重启监听，否则旧序列仍在生效。
+                                    run({ GhostTrigger.apply(context, true, next) }) { ok ->
+                                        if (!ok) seq = StealthStore.triggerSeq(context)
+                                    }
+                                },
+                            )
+                        }
+                    }
+                },
+            )
+
+            Spacer(Modifier.height(bottomInnerPadding + 8.dp))
+        }
+    }
+}
