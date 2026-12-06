@@ -46,7 +46,10 @@ jobs:
         EXPECTED_SIZE: ${{ inputs.expected_size }}
         EXPECTED_HASH: ${{ inputs.expected_hash }}
       run: |
-        git config --global --add safe.directory /__w/KernelSU/KernelSU
+        # The ddk container runs as root, so git refuses the checkout as
+        # "dubious ownership". Trust every workspace path instead of hardcoding
+        # the upstream repo name, which differs for this fork.
+        git config --global --add safe.directory '*'
 
         cd kernel
 
