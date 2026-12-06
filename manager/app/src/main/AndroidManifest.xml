@@ -11,6 +11,19 @@
 
     <uses-sdk tools:overrideLibrary="top.yukonga.miuix.kmp.blur" />
 
+    <!--
+        隐藏页要让用户从桌面应用里挑一个作为组合键的唤出目标。
+        targetSdk 37 下不做 <queries> 声明就查不到别的应用（Android 11+ 包可见性），
+        这里显式声明「我需要解析带 LAUNCHER 入口的应用」。
+    -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
+
+
     <application
         android:name=".KernelSUApplication"
         android:allowBackup="true"

@@ -316,6 +316,10 @@
     <string name="settings_ghost_failed">按键监听安装失败（需要 root）</string>
     <string name="settings_ghost_trigger">唤出按键</string>
     <string name="settings_ghost_trigger_summary">在任意界面按这个音量键组合即可打开管理器</string>
+    <string name="stealth_launch_app">打开的应用</string>
+    <string name="stealth_launch_self">越狱（本应用）</string>
+    <string name="stealth_launch_pick">选择应用</string>
+    <string name="stealth_launch_search">搜索应用</string>
     <string name="stealth_hint_ghost_title">应用已完全隐身</string>
     <string name="stealth_hint_ghost_message">桌面图标和控制中心磁贴都没了。按设定好的音量键组合即可再次打开。</string>
     <string name="settings_stealth">隐藏模式</string>

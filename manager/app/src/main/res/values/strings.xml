@@ -233,6 +233,10 @@
     <string name="settings_ghost_failed">Could not install the key listener (root required)</string>
     <string name="settings_ghost_trigger">Entry key sequence</string>
     <string name="settings_ghost_trigger_summary">Press these volume keys anywhere to open the manager</string>
+    <string name="stealth_launch_app">Open app</string>
+    <string name="stealth_launch_self">Yueyu (this app)</string>
+    <string name="stealth_launch_pick">Choose an app</string>
+    <string name="stealth_launch_search">Search apps</string>
     <string name="stealth_hint_ghost_title">App is now invisible</string>
     <string name="stealth_hint_ghost_message">Desktop icon and Quick Settings tile are both gone. Press the volume key sequence to open it again.</string>
     <string name="settings_stealth">Stealth mode</string>

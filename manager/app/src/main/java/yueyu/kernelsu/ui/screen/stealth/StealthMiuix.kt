@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Hearing
+import androidx.compose.material.icons.rounded.Launch
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.runtime.Composable
@@ -36,7 +37,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import yueyu.kernelsu.R
+import yueyu.kernelsu.stealth.AppPickerDialog
 import yueyu.kernelsu.stealth.GhostTrigger
+import yueyu.kernelsu.stealth.LaunchTargets
 import yueyu.kernelsu.stealth.StealthStore
 import yueyu.kernelsu.ui.theme.LocalEnableBlur
 import yueyu.kernelsu.ui.util.BlurredBar
@@ -48,6 +51,7 @@ import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TopAppBar
 import top.yukonga.miuix.kmp.blur.layerBackdrop
+import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.preference.OverlayDropdownPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
@@ -73,7 +77,10 @@ fun StealthPagerMiuix(bottomInnerPadding: Dp) {
     var stealthOn by rememberSaveable { mutableStateOf(StealthStore.isIconHidden(context)) }
     var ghostOn by rememberSaveable { mutableStateOf(StealthStore.isGhost(context)) }
     var seq by rememberSaveable { mutableStateOf(StealthStore.triggerSeq(context)) }
+    var launchPkg by rememberSaveable { mutableStateOf(StealthStore.launchPkg(context)) }
+    var showPicker by remember { mutableStateOf(false) }
     val labels = GhostTrigger.PRESETS.map { it.second }
+    val launchLabel = remember(launchPkg) { LaunchTargets.labelOf(context, launchPkg) }
 
     fun run(action: () -> Boolean, after: (Boolean) -> Unit) {
         if (busy) return
@@ -170,7 +177,7 @@ fun StealthPagerMiuix(bottomInnerPadding: Dp) {
                             enabled = !busy,
                             checked = ghostOn,
                             onCheckedChange = { target ->
-                                run({ GhostTrigger.apply(context, target, seq) }) { ok ->
+                                run({ GhostTrigger.apply(context, target, seq, launchPkg) }) { ok ->
                                     ghostOn = if (target) ok else false
                                     stealthOn = StealthStore.isIconHidden(context)
                                 }
@@ -195,10 +202,25 @@ fun StealthPagerMiuix(bottomInnerPadding: Dp) {
                                     val next = GhostTrigger.PRESETS[index].first
                                     seq = next
                                     // 换组合必须重装脚本并重启监听，否则旧序列仍在生效。
-                                    run({ GhostTrigger.apply(context, true, next) }) { ok ->
+                                    run({ GhostTrigger.apply(context, true, next, launchPkg) }) { ok ->
                                         if (!ok) seq = StealthStore.triggerSeq(context)
                                     }
                                 },
+                            )
+                            // 组合键打开谁：默认是越狱自己，也可以选桌面上的任意应用。
+                            ArrowPreference(
+                                title = stringResource(id = R.string.stealth_launch_app),
+                                summary = launchLabel,
+                                startAction = {
+                                    Icon(
+                                        Icons.Rounded.Launch,
+                                        modifier = Modifier.padding(end = 6.dp),
+                                        contentDescription = stringResource(id = R.string.stealth_launch_app),
+                                        tint = colorScheme.onBackground,
+                                    )
+                                },
+                                enabled = !busy,
+                                onClick = { showPicker = true },
                             )
                         }
                     }
@@ -209,6 +231,20 @@ fun StealthPagerMiuix(bottomInnerPadding: Dp) {
                 }
             }
         }
+    }
+
+    if (showPicker) {
+        AppPickerDialog(
+            onSelect = { entry ->
+                val next = entry.component
+                launchPkg = next
+                // 目标变了要重装脚本并重启监听，否则按下去还是开旧的那个。
+                run({ GhostTrigger.apply(context, true, seq, next) }) { ok ->
+                    if (!ok) launchPkg = StealthStore.launchPkg(context)
+                }
+            },
+            onDismiss = { showPicker = false },
+        )
     }
 }
 

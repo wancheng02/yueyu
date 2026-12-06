@@ -14,9 +14,12 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Hearing
+import androidx.compose.material.icons.filled.Launch
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LargeFlexibleTopAppBar
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
@@ -34,11 +37,14 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import yueyu.kernelsu.R
+import yueyu.kernelsu.stealth.AppPickerDialog
 import yueyu.kernelsu.stealth.GhostTrigger
+import yueyu.kernelsu.stealth.LaunchTargets
 import yueyu.kernelsu.stealth.StealthStore
 import yueyu.kernelsu.ui.component.material.ExpressiveScaffold
 import yueyu.kernelsu.ui.component.material.SegmentedColumn
 import yueyu.kernelsu.ui.component.material.SegmentedDropdownItem
+import yueyu.kernelsu.ui.component.material.SegmentedListItem
 import yueyu.kernelsu.ui.component.material.SegmentedSwitchItem
 import yueyu.kernelsu.ui.component.material.expressiveTopAppBarColors
 
@@ -59,7 +65,10 @@ fun StealthPagerMaterial(bottomInnerPadding: Dp) {
     var stealthOn by rememberSaveable { mutableStateOf(StealthStore.isIconHidden(context)) }
     var ghostOn by rememberSaveable { mutableStateOf(StealthStore.isGhost(context)) }
     var seq by rememberSaveable { mutableStateOf(StealthStore.triggerSeq(context)) }
+    var launchPkg by rememberSaveable { mutableStateOf(StealthStore.launchPkg(context)) }
+    var showPicker by remember { mutableStateOf(false) }
     val labels = GhostTrigger.PRESETS.map { it.second }
+    val launchLabel = remember(launchPkg) { LaunchTargets.labelOf(context, launchPkg) }
 
     fun run(action: () -> Boolean, after: (Boolean) -> Unit) {
         if (busy) return
@@ -131,7 +140,7 @@ fun StealthPagerMaterial(bottomInnerPadding: Dp) {
                             checked = ghostOn,
                             enabled = !busy,
                             onCheckedChange = { target ->
-                                run({ GhostTrigger.apply(context, target, seq) }) { ok ->
+                                run({ GhostTrigger.apply(context, target, seq, launchPkg) }) { ok ->
                                     ghostOn = if (target) ok else false
                                     stealthOn = StealthStore.isIconHidden(context)
                                 }
@@ -151,9 +160,27 @@ fun StealthPagerMaterial(bottomInnerPadding: Dp) {
                                     val next = GhostTrigger.PRESETS[index].first
                                     seq = next
                                     // 换组合必须重装脚本并重启监听，否则旧序列仍在生效。
-                                    run({ GhostTrigger.apply(context, true, next) }) { ok ->
+                                    run({ GhostTrigger.apply(context, true, next, launchPkg) }) { ok ->
                                         if (!ok) seq = StealthStore.triggerSeq(context)
                                     }
+                                },
+                            )
+                        }
+                        add {
+                            // 组合键打开谁：默认是越狱自己，也可以选桌面上的任意应用。
+                            SegmentedListItem(
+                                onClick = { showPicker = true },
+                                enabled = !busy,
+                                headlineContent = { Text(stringResource(id = R.string.stealth_launch_app)) },
+                                supportingContent = { Text(launchLabel) },
+                                leadingContent = {
+                                    Icon(
+                                        Icons.Filled.Launch,
+                                        stringResource(id = R.string.stealth_launch_app),
+                                    )
+                                },
+                                trailingContent = {
+                                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null)
                                 },
                             )
                         }
@@ -163,5 +190,19 @@ fun StealthPagerMaterial(bottomInnerPadding: Dp) {
 
             Spacer(Modifier.height(bottomInnerPadding + 8.dp))
         }
+    }
+
+    if (showPicker) {
+        AppPickerDialog(
+            onSelect = { entry ->
+                val next = entry.component
+                launchPkg = next
+                // 目标变了要重装脚本并重启监听，否则按下去还是开旧的那个。
+                run({ GhostTrigger.apply(context, true, seq, next) }) { ok ->
+                    if (!ok) launchPkg = StealthStore.launchPkg(context)
+                }
+            },
+            onDismiss = { showPicker = false },
+        )
     }
 }

@@ -47,6 +47,9 @@ object StealthStore {
     /** 幽灵模式的音量键序列，逗号分隔，如 "down,down,down"。 */
     private const val KEY_TRIGGER_SEQ = "trigger_seq"
 
+    /** 组合键唤出的目标应用包名；空表示唤出越狱自己。 */
+    private const val KEY_LAUNCH_PKG = "launch_pkg"
+
     const val ALIAS_CLASS = "yueyu.kernelsu.stealth.LauncherAlias"
     const val TILE_CLASS = "yueyu.kernelsu.stealth.StealthTile"
 
@@ -70,6 +73,13 @@ object StealthStore {
 
     fun setTriggerSeq(c: Context, seq: String) {
         prefs(c).edit().putString(KEY_TRIGGER_SEQ, seq).apply()
+    }
+
+    /** 组合键要拉起的应用；空字符串 = 拉起越狱本身。 */
+    fun launchPkg(c: Context): String = prefs(c).getString(KEY_LAUNCH_PKG, "") ?: ""
+
+    fun setLaunchPkg(c: Context, pkg: String) {
+        prefs(c).edit().putString(KEY_LAUNCH_PKG, pkg).apply()
     }
 
     fun isEntryHintShown(c: Context): Boolean = prefs(c).getBoolean(KEY_HINT, false)
