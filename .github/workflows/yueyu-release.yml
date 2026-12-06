@@ -1,0 +1,173 @@
+name: 越狱 Release
+
+# 越狱 (yueyu.kernelsu) 一键出包：内核模块 + ksud + 签名 APK。
+#
+# 需要的仓库 Secrets：
+#   YUEYU_KEYSTORE           —— .keys/yueyu-release.jks 的 base64（base64 -w0 yueyu-release.jks）
+#   YUEYU_KEYSTORE_PASSWORD  —— keystore 口令
+#   YUEYU_KEY_ALIAS          —— yueyu
+#   YUEYU_KEY_PASSWORD       —— key 口令
+#
+# 签名证书指纹（EXPECTED_SIZE / EXPECTED_HASH）是内核模块校验 Manager 的唯一依据，
+# 换钥匙必须同时重编内核模块，否则 Manager 永远显示「未安装」。
+
+on:
+  workflow_dispatch:
+    inputs:
+      kmi:
+        description: '只构建某个 KMI（留空=全部）'
+        required: false
+        default: ''
+        type: string
+  push:
+    tags:
+      - 'v*'
+
+env:
+  PACKAGE_NAME: yueyu.kernelsu
+  EXPECTED_SIZE: '0x0567'
+  EXPECTED_HASH: 'e4785df157c117a1ed3f9ee5b329b4805c2a609d221e714630922b3b9a1bcd05'
+
+jobs:
+  # ---- 1. 内核模块：每个 KMI 一个 kernelsu.ko ----
+  lkm:
+    strategy:
+      fail-fast: false
+      matrix:
+        kmi:
+          - android12-5.10
+          - android13-5.10
+          - android13-5.15
+          - android14-5.15
+          - android14-6.1
+          - android15-6.6
+          - android16-6.12
+          - android17-6.18
+    uses: ./.github/workflows/ddk-lkm.yml
+    with:
+      kmi: ${{ matrix.kmi }}
+      package_name: yueyu.kernelsu
+      expected_size: '0x0567'
+      expected_hash: 'e4785df157c117a1ed3f9ee5b329b4805c2a609d221e714630922b3b9a1bcd05'
+    secrets: inherit
+
+  # ---- 2. ksuinit ----
+  ksuinit:
+    uses: ./.github/workflows/ksuinit.yml
+
+  # ---- 3. ksud（arm64 为主，顺带 x86_64）----
+  ksud:
+    needs: [lkm, ksuinit]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-linux-android
+          - target: x86_64-linux-android
+          # riscv64 只是让上游 ksuinit 步骤不报错；APK 只装 arm64 的 ksud
+          - target: riscv64-linux-android
+    uses: ./.github/workflows/ksud.yml
+    with:
+      target: ${{ matrix.target }}
+      pack_lkm: true
+      pack_ksuinit: true
+    secrets: inherit
+
+  # ---- 4. Manager APK，用独家密钥签名 ----
+  apk:
+    needs: [ksud]
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ./manager
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: 放入独家签名密钥
+        env:
+          KS_B64: ${{ secrets.YUEYU_KEYSTORE }}
+          KS_PASS: ${{ secrets.YUEYU_KEYSTORE_PASSWORD }}
+          K_ALIAS: ${{ secrets.YUEYU_KEY_ALIAS }}
+          K_PASS: ${{ secrets.YUEYU_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KS_B64" ]; then
+            echo "::error::缺少 secret YUEYU_KEYSTORE"; exit 1
+          fi
+          printf '%s' "$KS_B64" | base64 -d > key.jks
+          {
+            echo "KEYSTORE_FILE=key.jks"
+            echo "KEYSTORE_PASSWORD=$KS_PASS"
+            echo "KEY_ALIAS=${K_ALIAS:-yueyu}"
+            echo "KEY_PASSWORD=$K_PASS"
+          } >> gradle.properties
+
+      - name: 放入重编的 ksud
+        uses: actions/download-artifact@v5
+        with:
+          name: ksud-aarch64-linux-android
+          path: ksud-artifact
+
+      - name: 安装 ksud 到 jniLibs
+        run: |
+          set -e
+          find ../ksud-artifact -name 'ksud' -o -name 'libksud.so' | head
+          KS=$(find ../ksud-artifact -type f \( -name 'ksud' -o -name 'libksud.so' \) | head -1)
+          [ -n "$KS" ] || { echo "::error::没找到 ksud 产物"; exit 1; }
+          mkdir -p app/src/main/jniLibs/arm64-v8a
+          cp "$KS" app/src/main/jniLibs/arm64-v8a/libksud.so
+          chmod +x app/src/main/jniLibs/arm64-v8a/libksud.so
+          # 校验：不得再含上游包名
+          if grep -qa 'me\.weishu\.kernelsu' app/src/main/jniLibs/arm64-v8a/libksud.so; then
+            echo "::error::libksud.so 仍含旧包名"; exit 1
+          fi
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      - name: 编译签名
+        run: ./gradlew clean assembleRelease
+
+      - name: 校验产物
+        run: |
+          set -e
+          APK=$(find app/build/outputs/apk/release -name '*.apk' | head -1)
+          echo "APK=$APK"
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | tail -1)
+          "$BT/aapt2" dump badging "$APK" | head -1
+          "$BT/apksigner" verify --print-certs "$APK" | grep -i sha-256
+          echo "APK_PATH=$APK" >> $GITHUB_ENV
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: yueyu-apk
+          path: manager/app/build/outputs/apk/release/*.apk
+
+  # ---- 5. 汇总发布 ----
+  release:
+    needs: [apk, lkm]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          path: artifacts
+
+      - name: 归拢产物
+        run: |
+          mkdir -p out
+          find artifacts -name '*.apk' -exec cp {} out/ \;
+          find artifacts -name '*kernelsu*.ko' | while read -r f; do
+            kmi=$(echo "$f" | grep -oE 'android[0-9]+-[0-9.]+' | head -1)
+            cp "$f" "out/yueyu-${kmi:-unknown}.ko"
+          done
+          ls -l out
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: yueyu-release
+          path: out/*

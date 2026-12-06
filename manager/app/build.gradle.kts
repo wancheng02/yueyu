@@ -160,7 +160,10 @@ android {
         }
 
         ndk {
-            abiFilters += listOf("arm64-v8a", "x86_64", "riscv64")
+            // 越狱 build: only arm64-v8a ships. The x86_64/riscv64 libksud.so in the tree
+            // are prebuilt upstream binaries that still embed 'me.weishu.kernelsu'; rebuilding
+            // them needs rust targets this machine cannot fetch, and no target device uses them.
+            abiFilters += listOf("arm64-v8a")
         }
     }
 

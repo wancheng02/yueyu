@@ -48,13 +48,14 @@ object Natives {
         external get
 
     val isLateLoadMode: Boolean
+        external get
 
     val isParasiteAvailable: Boolean
         get() = runCatching { getParasiteStatus() == "available" }.getOrDefault(false)
 
     external fun parasiteInstall(rootKey: String, insMode: String, insExploitMethod: String): String
+
     external fun getParasiteStatus(): String
-        external get
 
     val isManager: Boolean
         external get

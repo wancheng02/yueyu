@@ -1,18 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
 
-    <style name="Theme.越狱" parent="android:Theme.Material.NoActionBar">
+    <style name="Theme.Yueyu" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
     </style>
 
-    <style name="Theme.越狱.Starting" parent="Theme.SplashScreen">
+    <style name="Theme.Yueyu.Starting" parent="Theme.SplashScreen">
         <item name="windowSplashScreenBackground">@android:color/background_dark</item>
         <item name="windowSplashScreenIconBackgroundColor">@color/ic_splash_background</item>
         <item name="windowSplashScreenAnimatedIcon">@drawable/ic_launcher_splash</item>
         <item name="windowSplashScreenAnimationDuration">500</item>
-        <item name="postSplashScreenTheme">@style/Theme.越狱</item>
+        <item name="postSplashScreenTheme">@style/Theme.Yueyu</item>
     </style>
 
-    <style name="Theme.越狱.WebUI" parent="Theme.越狱" />
+    <style name="Theme.Yueyu.WebUI" parent="Theme.Yueyu" />
 
 </resources>

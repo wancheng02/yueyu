@@ -19,7 +19,8 @@ data class HomeUiState(
     val requiresNewManager: Boolean,
     val isRootAvailable: Boolean,
     val isSafeMode: Boolean,
-    val isLateLoadMode: Boolean,`n    val isParasiteAvailable: Boolean = false,
+    val isLateLoadMode: Boolean,
+    val isParasiteAvailable: Boolean = false,
     val checkUpdateEnabled: Boolean,
     val latestVersionInfo: LatestVersionInfo,
     val currentManagerVersionCode: Long,
@@ -63,5 +64,6 @@ data class HomeUiState(
 data class HomeActions(
     val onInstallClick: () -> Unit,
     val onOpenUrl: (String) -> Unit,
-    val onJailbreakClick: () -> Unit = {},`n    val onParasiteInstallClick: () -> Unit = {},
+    val onJailbreakClick: () -> Unit = {},
+    val onParasiteInstallClick: () -> Unit = {},
 )

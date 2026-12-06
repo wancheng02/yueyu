@@ -9,7 +9,8 @@
 #include <android/log.h>
 #include <cstring>
 
-#include "ksu.h"`n#include <dlfcn.h>
+#include "ksu.h"
+#include <dlfcn.h>
 #include "logging.h"
 
 extern "C"
