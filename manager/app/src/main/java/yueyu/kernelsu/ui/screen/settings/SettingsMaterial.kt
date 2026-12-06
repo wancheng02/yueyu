@@ -1,5 +1,8 @@
 package yueyu.kernelsu.ui.screen.settings
 
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -30,6 +33,7 @@ import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.SystemUpdateAlt
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LargeFlexibleTopAppBar
 import androidx.compose.material3.SnackbarHostState
@@ -45,6 +49,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -58,6 +63,7 @@ import yueyu.kernelsu.ui.component.material.SegmentedListItem
 import yueyu.kernelsu.ui.component.material.SegmentedSwitchItem
 import yueyu.kernelsu.ui.component.material.SendLogBottomSheet
 import yueyu.kernelsu.ui.component.material.SnackBarHost
+import yueyu.kernelsu.stealth.StealthStore
 import yueyu.kernelsu.ui.component.material.expressiveTopAppBarColors
 import yueyu.kernelsu.ui.component.uninstalldialog.UninstallDialog
 
@@ -149,6 +155,8 @@ fun SettingPagerMaterial(
                     }
                 }
             )
+
+            StealthSettingsItem()
 
             val profileTemplate = stringResource(id = R.string.settings_profile_template)
             KsuIsValid {
@@ -395,5 +403,45 @@ private fun TopBar(
         colors = expressiveTopAppBarColors(),
         windowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
         scrollBehavior = scrollBehavior
+    )
+}
+
+/**
+ * 隐藏模式开关：开 = 控制中心加磁贴（校验成功）后藏桌面图标；
+ * 关 = 还图标、撤磁贴。su/系统设置写入绝不在 UI 线程。
+ */
+@Composable
+private fun StealthSettingsItem() {
+    val context = LocalContext.current
+    var stealthBusy by remember { mutableStateOf(false) }
+    var stealthOn by rememberSaveable { mutableStateOf(StealthStore.isIconHidden(context)) }
+    SegmentedColumn(
+        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 13.dp),
+        content = listOf {
+            SegmentedSwitchItem(
+                icon = Icons.Filled.VisibilityOff,
+                title = stringResource(id = R.string.settings_stealth),
+                summary = stringResource(
+                    id = when {
+                        stealthOn -> R.string.settings_stealth_on_summary
+                        StealthStore.isOn(context) -> R.string.settings_stealth_failed
+                        else -> R.string.settings_stealth_off_summary
+                    }
+                ),
+                checked = stealthOn,
+                enabled = Build.VERSION.SDK_INT >= 33 && !stealthBusy,
+                onCheckedChange = { target ->
+                    if (stealthBusy) return@SegmentedSwitchItem
+                    stealthBusy = true
+                    Thread {
+                        val ok = StealthStore.applyStealth(context, target)
+                        Handler(Looper.getMainLooper()).post {
+                            stealthOn = if (target) ok else false
+                            stealthBusy = false
+                        }
+                    }.start()
+                }
+            )
+        }
     )
 }

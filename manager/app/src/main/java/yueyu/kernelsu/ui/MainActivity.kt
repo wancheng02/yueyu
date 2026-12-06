@@ -24,7 +24,10 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerDefaults.flingBehavior
 import androidx.compose.foundation.pager.PagerDefaults.pageNestedScrollConnection
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -40,7 +43,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
@@ -57,6 +62,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import yueyu.kernelsu.Natives
+import yueyu.kernelsu.R
+import yueyu.kernelsu.stealth.StealthStore
 import yueyu.kernelsu.ui.component.bottombar.BottomBar
 import yueyu.kernelsu.ui.component.bottombar.MainPagerState
 import yueyu.kernelsu.ui.component.bottombar.NavigationBadgeState
@@ -175,6 +182,7 @@ class MainActivity : ComponentActivity() {
             ) {
                 KernelSUTheme(appSettings = appSettings, uiMode = uiMode) {
                     IntentDispatcher(intentChannel = intentChannel)
+                    StealthHintDialog()
                     val swipeDismiss = if (uiState.enableSwipeDismiss) {
                         if (LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl) {
                             NavSwipeDirection.RightToLeft
@@ -491,6 +499,38 @@ private fun MainScreenBackHandler(
         isBackEnabled = isPagerBackHandlerEnabled,
         onBackCompleted = {
             mainState.animateToPage(0)
+        }
+    )
+}
+
+/**
+ * 隐藏模式首次引导：图标被隐藏后第一次进 App 时提示入口在控制中心磁贴。
+ * su 相关状态判断都在 composition 外先算好，避免在组合期间做 IO。
+ */
+@Composable
+private fun StealthHintDialog() {
+    val context = LocalContext.current
+    val showHint = rememberSaveable {
+        mutableStateOf(StealthStore.isIconHidden(context) && !StealthStore.isEntryHintShown(context))
+    }
+    if (!showHint.value) return
+    LaunchedEffect(Unit) { StealthStore.setEntryHintShown(context) }
+    AlertDialog(
+        onDismissRequest = { showHint.value = false },
+        title = { Text(stringResource(R.string.stealth_hint_title)) },
+        text = { Text(stringResource(R.string.stealth_hint_message)) },
+        confirmButton = {
+            TextButton(onClick = { showHint.value = false }) {
+                Text(stringResource(R.string.stealth_hint_ok))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = {
+                StealthStore.setIconHidden(context, false)
+                showHint.value = false
+            }) {
+                Text(stringResource(R.string.stealth_hint_show_icon))
+            }
         }
     )
 }
