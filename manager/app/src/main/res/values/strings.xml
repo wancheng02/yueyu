@@ -233,6 +233,13 @@
     <string name="settings_ghost_failed">Could not install the key listener (root required)</string>
     <string name="settings_ghost_trigger">Entry key sequence</string>
     <string name="settings_ghost_trigger_summary">Press these volume keys anywhere to open the manager</string>
+    <string name="settings_ghost_key">Trigger key</string>
+    <string name="settings_ghost_key_summary">Which volume key you press</string>
+    <string name="settings_ghost_count">Press count</string>
+    <string name="settings_ghost_count_summary">How many times in a row, within 1.5 seconds each</string>
+    <string name="stealth_times">%1$d×</string>
+    <string name="stealth_key_up">Volume up</string>
+    <string name="stealth_key_down">Volume down</string>
     <string name="stealth_launch_app">Where the keys work</string>
     <string name="stealth_launch_any">Any app</string>
     <string name="stealth_launch_pick">Choose apps</string>

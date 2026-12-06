@@ -30,18 +30,35 @@ object GhostTrigger {
     private const val LAUNCHSH = "$DIR/launch.sh"
     private const val ALLOWFILE = "$DIR/allow.list"
 
-    /** 可选序列：内部表示 → 界面文案。 */
-    val PRESETS: List<Pair<String, String>> = listOf(
-        "up" to "音量上 ×1",
-        "up,up" to "音量上 ×2",
-        "down,down" to "音量下 ×2",
-        "down,down,down" to "音量下 ×3",
-        "up,down" to "音量上 + 音量下",
-        "down,up,down" to "下 + 上 + 下",
+    /** 连按次数的上限：再多也记不住，而且容易误触。 */
+    const val MAX_COUNT = 8
+
+    /** 可选的触发键：内部表示 → 界面文案。 */
+    val KEYS: List<Pair<String, String>> = listOf(
+        "up" to "音量上",
+        "down" to "音量下",
     )
 
-    fun presetIndex(seq: String): Int =
-        PRESETS.indexOfFirst { it.first == seq }.takeIf { it >= 0 } ?: 3
+    fun keyIndexOf(seq: String): Int {
+        val key = keyOf(seq)
+        return KEYS.indexOfFirst { it.first == key }.takeIf { it >= 0 } ?: 1
+    }
+
+    /** 序列的第一段就是触发键；存坏了的旧值回落到音量下。 */
+    fun keyOf(seq: String): String {
+        val key = seq.split(',').firstOrNull()?.trim().orEmpty()
+        return if (KEYS.any { it.first == key }) key else "down"
+    }
+
+    /** 序列里有效段的个数就是连按次数。 */
+    fun countOf(seq: String): Int =
+        seq.split(',').count { it.trim().isNotEmpty() }.coerceIn(1, MAX_COUNT)
+
+    /** 由「键 + 次数」拼回内部序列表示，如 down,down,down。 */
+    fun buildSeq(key: String, count: Int): String {
+        val k = if (KEYS.any { it.first == key }) key else "down"
+        return List(count.coerceIn(1, MAX_COUNT)) { k }.joinToString(",")
+    }
 
     /**
      * 生成设备端监听脚本。

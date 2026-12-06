@@ -316,6 +316,13 @@
     <string name="settings_ghost_failed">按键监听安装失败（需要 root）</string>
     <string name="settings_ghost_trigger">唤出按键</string>
     <string name="settings_ghost_trigger_summary">在任意界面按这个音量键组合即可打开管理器</string>
+    <string name="settings_ghost_key">触发按键</string>
+    <string name="settings_ghost_key_summary">按哪个音量键</string>
+    <string name="settings_ghost_count">连按次数</string>
+    <string name="settings_ghost_count_summary">连续按几下，每下间隔不超过 1.5 秒</string>
+    <string name="stealth_times">%1$d 次</string>
+    <string name="stealth_key_up">音量上</string>
+    <string name="stealth_key_down">音量下</string>
     <string name="stealth_launch_app">按键生效范围</string>
     <string name="stealth_launch_any">任何应用</string>
     <string name="stealth_launch_pick">选择应用</string>

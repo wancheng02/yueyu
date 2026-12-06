@@ -67,7 +67,11 @@ fun StealthPagerMaterial(bottomInnerPadding: Dp) {
     var seq by rememberSaveable { mutableStateOf(StealthStore.triggerSeq(context)) }
     var allow by rememberSaveable { mutableStateOf(StealthStore.allowPkgs(context)) }
     var showPicker by remember { mutableStateOf(false) }
-    val labels = GhostTrigger.PRESETS.map { it.second }
+    val keyLabels = GhostTrigger.KEYS.map {
+        if (it.first == "up") stringResource(R.string.stealth_key_up)
+        else stringResource(R.string.stealth_key_down)
+    }
+    val countLabels = (1..GhostTrigger.MAX_COUNT).map { stringResource(R.string.stealth_times, it) }
     val allowList = remember(allow) { allow.split(',').filter { it.isNotEmpty() } }
     val allowLabel = remember(allow) { LaunchTargets.summarize(context, allowList) }
 
@@ -152,15 +156,38 @@ fun StealthPagerMaterial(bottomInnerPadding: Dp) {
                         add {
                             SegmentedDropdownItem(
                                 icon = Icons.Filled.Tune,
-                                title = stringResource(id = R.string.settings_ghost_trigger),
-                                summary = stringResource(id = R.string.settings_ghost_trigger_summary),
-                                items = labels,
+                                title = stringResource(id = R.string.settings_ghost_key),
+                                summary = stringResource(id = R.string.settings_ghost_key_summary),
+                                items = keyLabels,
                                 enabled = !busy,
-                                selectedIndex = GhostTrigger.presetIndex(seq),
+                                selectedIndex = GhostTrigger.keyIndexOf(seq),
                                 onItemSelected = { index ->
-                                    val next = GhostTrigger.PRESETS[index].first
+                                    val next = GhostTrigger.buildSeq(
+                                        GhostTrigger.KEYS[index].first,
+                                        GhostTrigger.countOf(seq),
+                                    )
                                     seq = next
                                     // 换组合必须重装脚本并重启监听，否则旧序列仍在生效。
+                                    run({ GhostTrigger.apply(context, true, next, allowList) }) { ok ->
+                                        if (!ok) seq = StealthStore.triggerSeq(context)
+                                    }
+                                },
+                            )
+                        }
+                        add {
+                            SegmentedDropdownItem(
+                                icon = Icons.Filled.Tune,
+                                title = stringResource(id = R.string.settings_ghost_count),
+                                summary = stringResource(id = R.string.settings_ghost_count_summary),
+                                items = countLabels,
+                                enabled = !busy,
+                                selectedIndex = GhostTrigger.countOf(seq) - 1,
+                                onItemSelected = { index ->
+                                    val next = GhostTrigger.buildSeq(
+                                        GhostTrigger.keyOf(seq),
+                                        index + 1,
+                                    )
+                                    seq = next
                                     run({ GhostTrigger.apply(context, true, next, allowList) }) { ok ->
                                         if (!ok) seq = StealthStore.triggerSeq(context)
                                     }
