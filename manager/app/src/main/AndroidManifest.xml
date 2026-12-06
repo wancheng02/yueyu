@@ -59,13 +59,13 @@
             </intent-filter>
         </activity>
 
-        <!-- 隐藏模式：桌面入口 alias。清单级默认 disabled（桌面无图标），
-             由设置页的隐藏模式开关或磁贴恢复。 -->
-        <!-- 默认 visible：装完必须先有入口才能进 App 一次去拿 root 加磁贴。
-             首次启动成功后 autoEnableOnce 会加磁贴并把它关掉。 -->
+        <!-- 隐藏模式：桌面入口 alias。清单级默认 disabled ——
+             装完桌面上就没有图标，不依赖任何运行时代码，与定制机模式参考实现一致。
+             首次进入靠控制中心「编辑」面板把「越狱」磁贴拖进常用区（磁贴组件默认启用，
+             一定会出现在可添加列表里），点磁贴即拉起本界面。 -->
         <activity-alias
             android:name="yueyu.kernelsu.stealth.LauncherAlias"
-            android:enabled="true"
+            android:enabled="false"
             android:exported="true"
             android:label="@string/app_name"
             android:targetActivity=".ui.MainActivity">
@@ -85,6 +85,10 @@
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
             </intent-filter>
+            <!-- 开关型磁贴：系统按 toggle 渲染，与定制机模式参考实现一致 -->
+            <meta-data
+                android:name="android.service.quicksettings.TOGGLEABLE_TILE"
+                android:value="true" />
         </service>
 
         <activity

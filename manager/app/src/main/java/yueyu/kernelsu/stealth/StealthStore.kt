@@ -2,6 +2,7 @@ package yueyu.kernelsu.stealth
 
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.os.Build
@@ -82,11 +83,15 @@ object StealthStore {
         return cls == TILE_CLASS
     }
 
-    /** 图标当前是否被隐藏（清单默认 enabled=true，故 DEFAULT 视为显示）。 */
+    /**
+     * 图标当前是否被隐藏。
+     *
+     * 清单里 alias 是 `android:enabled="false"`，所以 DEFAULT 态本身就是隐藏，
+     * 必须算进来 —— 否则刚装完（从未 setComponentEnabledSetting 过）会被判成「显示中」。
+     */
     fun isIconHidden(c: Context): Boolean {
         val state = c.packageManager.getComponentEnabledSetting(aliasComponent(c))
-        return state == PackageManager.COMPONENT_ENABLED_STATE_DISABLED ||
-            state == PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
+        return state != PackageManager.COMPONENT_ENABLED_STATE_ENABLED
     }
 
     /** 用户是否明确要求过「显示桌面图标」。 */
@@ -103,10 +108,39 @@ object StealthStore {
         )
         // 记录用户意图：显式要图标 = true；否则回落到「隐藏」意图。
         prefs(c).edit().putBoolean(KEY_ICON_SHOWN, !hidden).apply()
+        refreshLauncher(c)
     }
 
     /**
-     * 启动自愈：没被用户明确要求显示时，把 alias 强制拉回 DEFAULT（隐藏）。
+     * 让桌面立刻重读组件状态。
+     *
+     * setComponentEnabledSetting 会发 PACKAGE_CHANGED，但 ZUI 桌面（com.zui.launcher）
+     * 只在自身启动时枚举图标，收到变更也不刷新：alias 明明已在 disabledComponents
+     * 里，图标还挂在桌面上，用户看到的就是「隐藏没生效」。用 root 重启桌面进程
+     * 强制它重新枚举。
+     *
+     * 包名解析全部放在同一条 root 命令里完成：app 侧 resolveActivity 在应用处于前台时
+     * 会返回 com.android.settings（home 选择器），而 queryIntentActivities 又受 Android 11+
+     * 包可见性限制，两者都不可靠。首次启动 root 授权可能还没就绪，所以重试几次。
+     */
+    private fun refreshLauncher(c: Context) {
+        val cmd = "am force-stop \$(cmd shortcut get-default-launcher" +
+            " | sed -n 's/.*ComponentInfo{\\([^/]*\\)\\/.*/\\1/p')"
+        Thread {
+            repeat(5) { i ->
+                val out = runCatching { ShellUtils.fastCmd(getRootShell(), cmd) }.getOrNull()
+                if (out != null) {
+                    Log.i(TAG, "refreshLauncher #$i -> ${out.replace('\n', ' ')}")
+                    if (!out.contains("Error") && !out.contains("Exception")) return@Thread
+                }
+                Thread.sleep(1500)
+            }
+            Log.w(TAG, "refreshLauncher: gave up")
+        }.start()
+    }
+
+    /**
+     * 启动自愈：把 alias 拉回用户想要的状态。
      * 覆盖「调试 pm enable」「ROM 重装保留组件状态」等把图标弄回桌面的情况。
      * 返回 true 表示做了修正。
      */
@@ -120,8 +154,9 @@ object StealthStore {
         if (tileOk && !isOn(c)) setOn(c, true)
         val target = when {
             wanted -> PackageManager.COMPONENT_ENABLED_STATE_ENABLED
-            tileOk -> PackageManager.COMPONENT_ENABLED_STATE_DISABLED
-            else -> PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+            // 磁贴在 → 隐藏；磁贴也不在 → 退回清单默认（=隐藏），
+            // 但绝不因此放出图标：入口由控制中心「编辑」面板里的磁贴承担。
+            else -> PackageManager.COMPONENT_ENABLED_STATE_DISABLED
         }
         val current = c.packageManager.getComponentEnabledSetting(aliasComponent(c))
         if (current == target) return false
@@ -129,6 +164,8 @@ object StealthStore {
             aliasComponent(c), target, PackageManager.DONT_KILL_APP
         )
         Log.i(TAG, "enforceIconState: alias $current -> $target (wanted=$wanted, tile=$tileOk)")
+        // 组件变了但桌面可能不刷新，主动踢一次。
+        refreshLauncher(c)
         return true
     }
 
