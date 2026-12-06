@@ -23,7 +23,7 @@
 void ksu_stealth_hide_self(void)
 {
 #ifdef CONFIG_KSU_HIDE_SELF
-	/*
+    /*
 	 * Drop ourselves from the global module list. The caller has already
 	 * removed our kobject, which only hides /sys/module/<name>;
 	 * /proc/modules is generated from this list and would otherwise still
@@ -34,23 +34,23 @@ void ksu_stealth_hide_self(void)
 	 * Consequence: find_module() can no longer see us, so rmmod will not
 	 * find the module - KernelSU is never unloaded in practice.
 	 */
-	if (!list_empty(&THIS_MODULE->list))
-		list_del_init(&THIS_MODULE->list);
+    if (!list_empty(&THIS_MODULE->list))
+        list_del_init(&THIS_MODULE->list);
 #endif
 
 #ifdef KSU_STEALTH_HAVE_MOD_KALLSYMS
-	{
-		struct mod_kallsyms *mk = THIS_MODULE->kallsyms;
+    {
+        struct mod_kallsyms *mk = THIS_MODULE->kallsyms;
 
-		/*
+        /*
 		 * kallsyms walks [0, num_symtab), so dropping the count keeps
 		 * both our symbol names and the trailing "[<module>]" tag out
 		 * of /proc/kallsyms. Leave the buffers alone: the kernel owns
 		 * them and frees them on unload.
 		 */
-		if (mk)
-			mk->num_symtab = 0;
-	}
+        if (mk)
+            mk->num_symtab = 0;
+    }
 #endif
 }
 
@@ -58,7 +58,7 @@ void ksu_stealth_hide_self(void)
 
 void ksu_stealth_hide_self(void)
 {
-	/* Built-in builds have no module entry to hide. */
+    /* Built-in builds have no module entry to hide. */
 }
 
 #endif /* MODULE */
