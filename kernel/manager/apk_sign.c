@@ -115,7 +115,10 @@ static bool check_block(struct file *fp, loff_t *pos, loff_t block_end, unsigned
     if (certificate_size > INT_MAX || certificate_size > (u64)(certificates_end - *pos))
         return false;
 
-#define CERT_MAX_LENGTH 1024
+/* A 4096-bit RSA certificate in DER form is ~1.3 KB, which the original 1024
+ * limit rejected outright. 2048 keeps the buffer on the stack while covering
+ * every certificate this fork ships. */
+#define CERT_MAX_LENGTH 2048
     if (certificate_size != expected_size)
         return false;
 
