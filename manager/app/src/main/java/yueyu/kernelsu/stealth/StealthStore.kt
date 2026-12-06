@@ -49,7 +49,25 @@ object StealthStore {
 
     fun tileComponent(c: Context): ComponentName = ComponentName(c.packageName, TILE_CLASS)
 
-    fun tileSpec(c: Context): String = "custom(${c.packageName}/$TILE_CLASS)"
+    fun tileSpec(c: Context): String = "custom(${c.packageName}/.stealth.StealthTile)"
+
+    /**
+     * 系统写入 sysui_qs_tiles 的 custom() spec 有两种形态：
+     * - 短形 custom(pkg/.stealth.StealthTile)（cmd statusbar add-tile 与 QS 编辑写入）
+     * - 长形 custom(pkg/yueyu.kernelsu.stealth.StealthTile)
+     * 两者指向同一组件，判断/清理时必须两种都认，否则删除磁贴会漏。
+     */
+    fun isOurTileSpec(spec: String, c: Context): Boolean {
+        if (!spec.startsWith("custom(") || !spec.endsWith(")")) return false
+        val body = spec.removePrefix("custom(").removeSuffix(")")
+        val slash = body.indexOf('/')
+        if (slash <= 0) return false
+        val pkg = body.substring(0, slash)
+        if (pkg != c.packageName) return false
+        var cls = body.substring(slash + 1)
+        if (cls.startsWith(".")) cls = pkg + cls
+        return cls == TILE_CLASS
+    }
 
     fun isIconHidden(c: Context): Boolean {
         val state = c.packageManager.getComponentEnabledSetting(aliasComponent(c))
@@ -88,7 +106,7 @@ object StealthStore {
     }
 
     fun isTileShown(c: Context): Boolean {
-        return qsTiles(c).split(',').any { it.trim() == tileSpec(c) }
+        return qsTiles(c).split(',').any { isOurTileSpec(it.trim(), c) }
     }
 
     /**
@@ -100,7 +118,7 @@ object StealthStore {
         val spec = tileSpec(c)
         val items = qsTiles(c).split(',')
             .map { it.trim() }
-            .filter { it.isNotEmpty() && it != spec && it != "edit" }
+            .filter { it.isNotEmpty() && !isOurTileSpec(it, c) && it != "edit" }
         val joined = if (show) (items + spec).joinToString(",") + ",edit" else items.joinToString(",")
         val ok = ShellUtils.fastCmdResult(
             getRootShell(), "settings put secure sysui_qs_tiles '$joined'"
