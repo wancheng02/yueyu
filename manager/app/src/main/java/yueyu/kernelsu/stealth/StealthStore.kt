@@ -47,8 +47,13 @@ object StealthStore {
     /** 幽灵模式的音量键序列，逗号分隔，如 "down,down,down"。 */
     private const val KEY_TRIGGER_SEQ = "trigger_seq"
 
-    /** 组合键唤出的目标应用包名；空表示唤出越狱自己。 */
-    private const val KEY_LAUNCH_PKG = "launch_pkg"
+    /**
+     * 组合键生效的应用白名单：逗号分隔的包名。
+     *
+     * 空字符串 = 不限制（任何界面按组合键都能唤出越狱）。语义上组合键**永远**
+     * 打开越狱，这里只是限制「在哪儿按才认」。
+     */
+    private const val KEY_ALLOW_PKGS = "allow_pkgs"
 
     const val ALIAS_CLASS = "yueyu.kernelsu.stealth.LauncherAlias"
     const val TILE_CLASS = "yueyu.kernelsu.stealth.StealthTile"
@@ -75,11 +80,18 @@ object StealthStore {
         prefs(c).edit().putString(KEY_TRIGGER_SEQ, seq).apply()
     }
 
-    /** 组合键要拉起的应用；空字符串 = 拉起越狱本身。 */
-    fun launchPkg(c: Context): String = prefs(c).getString(KEY_LAUNCH_PKG, "") ?: ""
+    /** 组合键生效的应用白名单（包名，逗号分隔）；空 = 任何界面都生效。 */
+    fun allowPkgs(c: Context): String = prefs(c).getString(KEY_ALLOW_PKGS, "") ?: ""
 
-    fun setLaunchPkg(c: Context, pkg: String) {
-        prefs(c).edit().putString(KEY_LAUNCH_PKG, pkg).apply()
+    fun setAllowPkgs(c: Context, pkgs: String) {
+        prefs(c).edit().putString(KEY_ALLOW_PKGS, pkgs).apply()
+    }
+
+    fun allowList(c: Context): List<String> =
+        allowPkgs(c).split(',').map { it.trim() }.filter { it.isNotEmpty() }
+
+    fun setAllowList(c: Context, pkgs: List<String>) {
+        setAllowPkgs(c, pkgs.distinct().joinToString(","))
     }
 
     fun isEntryHintShown(c: Context): Boolean = prefs(c).getBoolean(KEY_HINT, false)

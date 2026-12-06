@@ -77,10 +77,11 @@ fun StealthPagerMiuix(bottomInnerPadding: Dp) {
     var stealthOn by rememberSaveable { mutableStateOf(StealthStore.isIconHidden(context)) }
     var ghostOn by rememberSaveable { mutableStateOf(StealthStore.isGhost(context)) }
     var seq by rememberSaveable { mutableStateOf(StealthStore.triggerSeq(context)) }
-    var launchPkg by rememberSaveable { mutableStateOf(StealthStore.launchPkg(context)) }
+    var allow by rememberSaveable { mutableStateOf(StealthStore.allowPkgs(context)) }
     var showPicker by remember { mutableStateOf(false) }
     val labels = GhostTrigger.PRESETS.map { it.second }
-    val launchLabel = remember(launchPkg) { LaunchTargets.labelOf(context, launchPkg) }
+    val allowList = remember(allow) { allow.split(',').filter { it.isNotEmpty() } }
+    val allowLabel = remember(allow) { LaunchTargets.summarize(context, allowList) }
 
     fun run(action: () -> Boolean, after: (Boolean) -> Unit) {
         if (busy) return
@@ -177,7 +178,7 @@ fun StealthPagerMiuix(bottomInnerPadding: Dp) {
                             enabled = !busy,
                             checked = ghostOn,
                             onCheckedChange = { target ->
-                                run({ GhostTrigger.apply(context, target, seq, launchPkg) }) { ok ->
+                                run({ GhostTrigger.apply(context, target, seq, allowList) }) { ok ->
                                     ghostOn = if (target) ok else false
                                     stealthOn = StealthStore.isIconHidden(context)
                                 }
@@ -202,15 +203,15 @@ fun StealthPagerMiuix(bottomInnerPadding: Dp) {
                                     val next = GhostTrigger.PRESETS[index].first
                                     seq = next
                                     // 换组合必须重装脚本并重启监听，否则旧序列仍在生效。
-                                    run({ GhostTrigger.apply(context, true, next, launchPkg) }) { ok ->
+                                    run({ GhostTrigger.apply(context, true, next, allowList) }) { ok ->
                                         if (!ok) seq = StealthStore.triggerSeq(context)
                                     }
                                 },
                             )
-                            // 组合键打开谁：默认是越狱自己，也可以选桌面上的任意应用。
+                            // 组合键生效范围：不选 = 任何界面都生效。
                             ArrowPreference(
                                 title = stringResource(id = R.string.stealth_launch_app),
-                                summary = launchLabel,
+                                summary = allowLabel,
                                 startAction = {
                                     Icon(
                                         Icons.Rounded.Launch,
@@ -235,12 +236,12 @@ fun StealthPagerMiuix(bottomInnerPadding: Dp) {
 
     if (showPicker) {
         AppPickerDialog(
-            onSelect = { entry ->
-                val next = entry.component
-                launchPkg = next
-                // 目标变了要重装脚本并重启监听，否则按下去还是开旧的那个。
+            selected = allowList,
+            onConfirm = { next ->
+                allow = next.distinct().joinToString(",")
+                // 白名单变了：launch.sh 每次命中都重读 allow.list，不必重启监听。
                 run({ GhostTrigger.apply(context, true, seq, next) }) { ok ->
-                    if (!ok) launchPkg = StealthStore.launchPkg(context)
+                    if (!ok) allow = StealthStore.allowPkgs(context)
                 }
             },
             onDismiss = { showPicker = false },
