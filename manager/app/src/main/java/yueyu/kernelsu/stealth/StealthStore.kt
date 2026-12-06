@@ -170,6 +170,26 @@ object StealthStore {
     }
 
     /**
+     * 让 SystemUI 重新绑定磁贴服务。
+     *
+     * 重装/升级后 SystemUI 手里握着的是旧进程的 binder，logcat 里表现为
+     * `Unable to launch app yueyu.kernelsu/10331 for service {...QS_TILE}:
+     * process is bad`，之后 `unbindService ... not found`：磁贴变成一块
+     * 点不动的死砖，且不会自愈（除非重启 SystemUI）。App 启动时主动请求一次
+     * 监听状态，SystemUI 会重新 bind，磁贴即恢复可点。
+     *
+     * 该调用在磁贴未加入控制中心时部分 ROM 会抛异常，一律吞掉。
+     */
+    fun rebindTile(c: Context) {
+        runCatching {
+            android.service.quicksettings.TileService.requestListeningState(
+                c, tileComponent(c)
+            )
+            Log.i(TAG, "rebindTile: requested")
+        }.onFailure { Log.w(TAG, "rebindTile failed", it) }
+    }
+
+    /**
      * 读控制中心磁贴列表。
      *
      * targetSdk 37 下 Settings.Secure 读 sysui_qs_tiles 直接抛
@@ -256,6 +276,7 @@ object StealthStore {
         }
         val ok = applyStealth(c, true)
         if (ok) p.edit().putBoolean(KEY_INIT, true).apply()
+        rebindTile(c)
         Log.i(TAG, "autoEnableOnce ok=$ok")
         return ok
     }

@@ -54,6 +54,10 @@ class KernelSUApplication : Application(), ViewModelStoreOwner {
                 .onFailure { android.util.Log.w("KernelSUApplication", "autoEnableOnce", it) }
             runCatching { StealthStore.enforceIconState(this) }
                 .onFailure { android.util.Log.w("KernelSUApplication", "enforceIconState", it) }
+            // 覆盖安装/升级后 SystemUI 手里还是旧进程的 binder，磁贴会变成点不动的
+            // 死砖（logcat: "process is bad"）。每次启动都请求一次监听状态强制重绑。
+            runCatching { StealthStore.rebindTile(this) }
+                .onFailure { android.util.Log.w("KernelSUApplication", "rebindTile", it) }
         }.start()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
