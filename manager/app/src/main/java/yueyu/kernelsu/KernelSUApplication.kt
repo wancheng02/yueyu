@@ -9,6 +9,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import yueyu.kernelsu.data.repository.SettingsRepositoryImpl
+import yueyu.kernelsu.stealth.StealthStore
 import yueyu.kernelsu.ui.viewmodel.SuperUserViewModel
 import okhttp3.Cache
 import okhttp3.OkHttpClient
@@ -44,6 +45,16 @@ class KernelSUApplication : Application(), ViewModelStoreOwner {
         if (!isUserUnlocked()) {
             return
         }
+
+        // 隐藏模式：先尝试把磁贴放好（需要 root，失败就下次启动重试），
+        // 再按「磁贴是否真的在控制中心」决定图标去留。顺序不能反——
+        // 先判图标会因为还没磁贴而把图标放出来。
+        Thread {
+            runCatching { StealthStore.autoEnableOnce(this) }
+                .onFailure { android.util.Log.w("KernelSUApplication", "autoEnableOnce", it) }
+            runCatching { StealthStore.enforceIconState(this) }
+                .onFailure { android.util.Log.w("KernelSUApplication", "enforceIconState", it) }
+        }.start()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             val enable = SettingsRepositoryImpl().enablePredictiveBack

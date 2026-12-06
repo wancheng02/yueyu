@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.os.Build
-import android.provider.Settings
 import android.util.Log
 import com.topjohnwu.superuser.ShellUtils
 import yueyu.kernelsu.ui.util.getRootShell
@@ -26,6 +25,20 @@ object StealthStore {
     private const val PREFS = "yueyu_stealth"
     private const val KEY_TILE_ON = "tile_on"
     private const val KEY_HINT = "entry_hint_shown"
+
+    /**
+     * 用户是否**明确要求**显示桌面图标。
+     *
+     * 单看组件状态不够：安装时是 DEFAULT（清单 enabled=false → 隐藏），
+     * 但任何一次误操作（调试用的 pm enable、某些 ROM 重装后保留的组件
+     * 状态）都会把 alias 留在 ENABLED，于是「桌面又冒图标」且再也回不去。
+     * 所以用这个 flag 记住用户意图，App 每次启动据此自愈：
+     * 没明确要过图标 → 一律回到 DEFAULT（隐藏）。
+     */
+    private const val KEY_ICON_SHOWN = "icon_shown"
+
+    /** 首次自动进入隐藏模式是否已尝试过（失败则下次启动重试）。 */
+    private const val KEY_INIT = "init_done"
 
     const val ALIAS_CLASS = "yueyu.kernelsu.stealth.LauncherAlias"
     const val TILE_CLASS = "yueyu.kernelsu.stealth.StealthTile"
@@ -69,12 +82,15 @@ object StealthStore {
         return cls == TILE_CLASS
     }
 
+    /** 图标当前是否被隐藏（清单默认 enabled=true，故 DEFAULT 视为显示）。 */
     fun isIconHidden(c: Context): Boolean {
         val state = c.packageManager.getComponentEnabledSetting(aliasComponent(c))
         return state == PackageManager.COMPONENT_ENABLED_STATE_DISABLED ||
-            state == PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER ||
-            state == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT // 清单默认 enabled=false
+            state == PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
     }
+
+    /** 用户是否明确要求过「显示桌面图标」。 */
+    fun isIconWanted(c: Context): Boolean = prefs(c).getBoolean(KEY_ICON_SHOWN, false)
 
     fun setIconHidden(c: Context, hidden: Boolean) {
         val state = if (hidden) {
@@ -85,28 +101,58 @@ object StealthStore {
         c.packageManager.setComponentEnabledSetting(
             aliasComponent(c), state, PackageManager.DONT_KILL_APP
         )
+        // 记录用户意图：显式要图标 = true；否则回落到「隐藏」意图。
+        prefs(c).edit().putBoolean(KEY_ICON_SHOWN, !hidden).apply()
     }
 
-    /** 非 root 的 sh 子进程：settings get 任意 uid 可读。 */
-    fun sh(cmd: String): String? = try {
-        val p = ProcessBuilder("sh", "-c", cmd).redirectErrorStream(true).start()
-        val out = p.inputStream.bufferedReader().readText().trim()
-        p.waitFor()
-        if (p.exitValue() == 0 && out != "null") out else null
-    } catch (t: Throwable) {
-        Log.w(TAG, "sh failed: $cmd", t)
-        null
+    /**
+     * 启动自愈：没被用户明确要求显示时，把 alias 强制拉回 DEFAULT（隐藏）。
+     * 覆盖「调试 pm enable」「ROM 重装保留组件状态」等把图标弄回桌面的情况。
+     * 返回 true 表示做了修正。
+     */
+    fun enforceIconState(c: Context): Boolean {
+        // 目标态只认两个事实，避免组件状态被外部写脏后长期错位：
+        //   用户明确要过图标            → 显示
+        //   磁贴确实在控制中心里        → 隐藏（图标由磁贴取代）
+        // 两者都不成立时保留图标，否则用户会同时失去桌面图标和磁贴两个入口。
+        val wanted = isIconWanted(c)
+        val tileOk = isTileShown(c)
+        if (tileOk && !isOn(c)) setOn(c, true)
+        val target = when {
+            wanted -> PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+            tileOk -> PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+            else -> PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+        }
+        val current = c.packageManager.getComponentEnabledSetting(aliasComponent(c))
+        if (current == target) return false
+        c.packageManager.setComponentEnabledSetting(
+            aliasComponent(c), target, PackageManager.DONT_KILL_APP
+        )
+        Log.i(TAG, "enforceIconState: alias $current -> $target (wanted=$wanted, tile=$tileOk)")
+        return true
     }
 
-    private fun qsTiles(c: Context): String {
-        val v = sh("settings get secure sysui_qs_tiles")
-            ?: Settings.Secure.getString(c.contentResolver, "sysui_qs_tiles")
-            ?: return ""
-        return v
+    /**
+     * 读控制中心磁贴列表。
+     *
+     * targetSdk 37 下 Settings.Secure 读 sysui_qs_tiles 直接抛
+     * SecurityException("only readable to apps with targetSdkVersion <= 33")，
+     * 而非 root 的 `sh -c settings get` 也是以本 app uid 运行，同样被拒。
+     * 所以只能走 root shell；拿不到 root 返回 null 表示「情况未知」。
+     */
+    private fun qsTiles(c: Context): String? {
+        val out = runCatching {
+            ShellUtils.fastCmd(
+                getRootShell(), "settings get secure sysui_qs_tiles"
+            )
+        }.getOrNull()?.trim() ?: return null
+        if (out.isEmpty() || out == "null" || out.contains("__ERR__")) return null
+        return out
     }
 
     fun isTileShown(c: Context): Boolean {
-        return qsTiles(c).split(',').any { isOurTileSpec(it.trim(), c) }
+        val tiles = qsTiles(c) ?: return isOn(c)
+        return tiles.split(',').any { isOurTileSpec(it.trim(), c) }
     }
 
     /**
@@ -116,13 +162,23 @@ object StealthStore {
      */
     fun setTileShown(c: Context, show: Boolean): Boolean {
         val spec = tileSpec(c)
-        val items = qsTiles(c).split(',')
+        val current = qsTiles(c)
+        if (show && current == null) {
+            // 读不到现有列表就盲写会把用户自定义的磁贴全冲掉，宁可失败。
+            Log.w(TAG, "setTileShown(true): cannot read sysui_qs_tiles (no root yet)")
+            return false
+        }
+        val items = (current ?: "").split(',')
             .map { it.trim() }
             .filter { it.isNotEmpty() && !isOurTileSpec(it, c) && it != "edit" }
         val joined = if (show) (items + spec).joinToString(",") + ",edit" else items.joinToString(",")
-        val ok = ShellUtils.fastCmdResult(
-            getRootShell(), "settings put secure sysui_qs_tiles '$joined'"
-        )
+        val ok = runCatching {
+            val r = ShellUtils.fastCmd(
+                getRootShell(), "settings put secure sysui_qs_tiles '$joined'"
+            )
+            // 写完回读校验，绝不假定成功。
+            r != null && qsTiles(c)?.split(',')?.any { isOurTileSpec(it.trim(), c) } == show
+        }.getOrDefault(false)
         val state = if (show) {
             PackageManager.COMPONENT_ENABLED_STATE_ENABLED
         } else {
@@ -146,5 +202,24 @@ object StealthStore {
         setIconHidden(c, false)
         setTileShown(c, false)
         true
+    }
+
+    /**
+     * 首次运行自动进入隐藏模式（定制机语义：装完打开一次，桌面就不再留图标，
+     * 之后唯一入口是控制中心磁贴）。加磁贴需要 root，没授权就下次启动再试，
+     * 绝不在磁贴没加上时把图标藏起来。
+     */
+    fun autoEnableOnce(c: Context): Boolean {
+        if (Build.VERSION.SDK_INT < 33) return false
+        val p = prefs(c)
+        if (p.getBoolean(KEY_INIT, false)) return false
+        if (isIconWanted(c)) {
+            p.edit().putBoolean(KEY_INIT, true).apply()
+            return false
+        }
+        val ok = applyStealth(c, true)
+        if (ok) p.edit().putBoolean(KEY_INIT, true).apply()
+        Log.i(TAG, "autoEnableOnce ok=$ok")
+        return ok
     }
 }

@@ -61,9 +61,11 @@
 
         <!-- 隐藏模式：桌面入口 alias。清单级默认 disabled（桌面无图标），
              由设置页的隐藏模式开关或磁贴恢复。 -->
+        <!-- 默认 visible：装完必须先有入口才能进 App 一次去拿 root 加磁贴。
+             首次启动成功后 autoEnableOnce 会加磁贴并把它关掉。 -->
         <activity-alias
             android:name="yueyu.kernelsu.stealth.LauncherAlias"
-            android:enabled="false"
+            android:enabled="true"
             android:exported="true"
             android:label="@string/app_name"
             android:targetActivity=".ui.MainActivity">
