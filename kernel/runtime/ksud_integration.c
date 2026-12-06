@@ -167,6 +167,9 @@ void ksu_handle_execveat_ksud(const char *path, struct user_arg_ptr *argv)
             setup_ksu_cred();
             // after apply_kernelsu_rules, so that selinux_hide has its sepolicy backup
             ksu_feature_apply_forced();
+            // ksu_selinux_hide is enabled by default; it can only arm itself once
+            // the backup exists, so do it here rather than in ksu_selinux_hide_init()
+            ksu_selinux_hide_apply_default();
             init_second_stage_executed = true;
         }
     }

@@ -157,6 +157,7 @@ int __init kernelsu_init(void)
         pr_info("late load mode, skipping kprobe hooks\n");
 
         apply_kernelsu_rules();
+        ksu_selinux_hide_apply_default();
         cache_sid();
         setup_ksu_cred();
 

@@ -32,7 +32,13 @@
 #include "hook/lsm_hook.h"
 
 static DEFINE_MUTEX(selinux_hide_mutex);
-static bool ksu_selinux_hide_enabled __read_mostly = false;
+/*
+ * Enabled by default: the manager cannot ask the user to "save feature and
+ * reboot" on a fresh install, and an exposed ksu_file context is what local
+ * integrity checkers flag first. Users can still turn it off from the
+ * manager, in which case the persisted feature config wins at boot.
+ */
+static bool ksu_selinux_hide_enabled __read_mostly = true;
 static bool ksu_selinux_hide_running __read_mostly = false;
 
 enum sel_inos {
@@ -523,6 +529,28 @@ void ksu_selinux_hide_handle_second_stage()
     } else {
         pr_warn("selinux_hide: fake status need late initialization\n");
     }
+}
+
+/*
+ * Apply the built-in default right after the sepolicy backup exists, i.e. right
+ * after apply_kernelsu_rules(). Without this call "enabled by default" would
+ * only flip a flag and never patch anything.
+ */
+void ksu_selinux_hide_apply_default()
+{
+    int ret;
+
+    mutex_lock(&selinux_hide_mutex);
+    if (ksu_selinux_hide_enabled && !ksu_selinux_hide_running) {
+        ret = ksu_selinux_hide_enable();
+        if (!ret) {
+            ksu_selinux_hide_running = true;
+            pr_info("selinux_hide: enabled by default\n");
+        } else {
+            pr_warn("selinux_hide: default enable failed: %d\n", ret);
+        }
+    }
+    mutex_unlock(&selinux_hide_mutex);
 }
 
 void ksu_selinux_hide_handle_post_fs_data()
