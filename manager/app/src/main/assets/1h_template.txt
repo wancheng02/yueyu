@@ -1,0 +1,4 @@
+# ROOT_KEY=your_key_here
+# METHOD=CVE-2026-43499
+# METHOD_VER=2
+# Put this file on /sdcard/1.h with a valid root key
