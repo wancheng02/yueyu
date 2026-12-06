@@ -161,9 +161,28 @@ jobs:
         run: |
           mkdir -p out
           find artifacts -name '*.apk' -exec cp {} out/ \;
-          find artifacts -name '*kernelsu*.ko' | while read -r f; do
+          # ddk-lkm 每个 KMI 会产 aarch64 与 x86_64 两份 ko，先前用通配把两者
+          # 归到同一个文件名，x86_64 覆盖了 aarch64（x86_64 任务后跑）。
+          # 这里按目录前缀分别命名，arm64 为主产物。
+          find artifacts -path '*aarch64-*-lkm*' -name '*kernelsu*.ko' | while read -r f; do
             kmi=$(echo "$f" | grep -oE 'android[0-9]+-[0-9.]+' | head -1)
             cp "$f" "out/yueyu-${kmi:-unknown}.ko"
+          done
+          find artifacts -path '*x86_64-*-lkm*' -name '*kernelsu*.ko' | while read -r f; do
+            kmi=$(echo "$f" | grep -oE 'android[0-9]+-[0-9.]+' | head -1)
+            cp "$f" "out/yueyu-${kmi:-unknown}-x86_64.ko"
+          done
+          # 架构自检：aarch64 产物必须是 aarch64，否则说明归错文件了
+          for f in out/yueyu-android*.ko; do
+            case "$f" in
+              *-x86_64.ko) want='x86-64' ;;
+              *)           want='aarch64' ;;
+            esac
+            got=$(file -b "$f")
+            case "$got" in
+              *"$want"*) echo "OK   $f -> $got" ;;
+              *) echo "::error::$f 架构不符（期望 $want，实际 $got）"; exit 1 ;;
+            esac
           done
           ls -l out
 
