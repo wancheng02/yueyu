@@ -94,11 +94,18 @@ static bool read_length_prefixed_end(struct file *fp, loff_t *pos, loff_t contai
     return true;
 }
 
+/* A 4096-bit RSA certificate in DER form is ~1.3 KB, which the original 1024
+ * limit rejected outright. 2048 is allocated from the heap, never the stack. */
+#define CERT_MAX_LENGTH 2048
+
 static bool check_block(struct file *fp, loff_t *pos, loff_t block_end, unsigned expected_size,
                         const char *expected_sha256)
 {
     loff_t signers_end, signer_end, signed_data_end, digests_end, certificates_end;
     u32 certificate_size;
+    char *cert;
+    unsigned char digest[SHA256_DIGEST_SIZE];
+    char hash_str[SHA256_DIGEST_SIZE * 2 + 1];
 
     // v2 block: signers sequence -> first signer -> signed data -> digests
     if (!read_length_prefixed_end(fp, pos, block_end, &signers_end) ||
@@ -115,10 +122,6 @@ static bool check_block(struct file *fp, loff_t *pos, loff_t block_end, unsigned
     if (certificate_size > INT_MAX || certificate_size > (u64)(certificates_end - *pos))
         return false;
 
-/* A 4096-bit RSA certificate in DER form is ~1.3 KB, which the original 1024
- * limit rejected outright. 2048 keeps the buffer on the stack while covering
- * every certificate this fork ships. */
-#define CERT_MAX_LENGTH 2048
     if (certificate_size != expected_size)
         return false;
 
@@ -127,17 +130,27 @@ static bool check_block(struct file *fp, loff_t *pos, loff_t block_end, unsigned
         return false;
     }
 
-    char cert[CERT_MAX_LENGTH];
-    if (!read_exact(fp, cert, certificate_size, pos, certificates_end))
-        return false;
-
-    unsigned char digest[SHA256_DIGEST_SIZE];
-    if (ksu_sha256(cert, certificate_size, digest)) {
-        pr_info("sha256 error\n");
+    /* The certificate is ~1.3 KB for a 4096-bit RSA key, which blows the
+     * kernel's 2048 byte stack frame budget when held in a local array.
+     * Keep it on the heap instead. */
+    cert = kmalloc(CERT_MAX_LENGTH, GFP_KERNEL);
+    if (!cert) {
+        pr_info("cert alloc failed\n");
         return false;
     }
 
-    char hash_str[SHA256_DIGEST_SIZE * 2 + 1];
+    if (!read_exact(fp, cert, certificate_size, pos, certificates_end)) {
+        kfree(cert);
+        return false;
+    }
+
+    if (ksu_sha256(cert, certificate_size, digest)) {
+        pr_info("sha256 error\n");
+        kfree(cert);
+        return false;
+    }
+    kfree(cert);
+
     hash_str[SHA256_DIGEST_SIZE * 2] = '\0';
 
     bin2hex(hash_str, digest, SHA256_DIGEST_SIZE);
