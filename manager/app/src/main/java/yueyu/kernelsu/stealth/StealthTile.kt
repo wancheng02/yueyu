@@ -43,6 +43,13 @@ class StealthTile : TileService() {
             }
         } catch (t: Throwable) {
             android.util.Log.w("StealthTile", "launch failed", t)
+            // 兜底：部分 ROM（如 ZUXOS / MIUI 定制）对 startActivityAndCollapse
+            // 的 PendingIntent 路径静默失败，此时直接 startActivity 仍能进 App。
+            try {
+                c.startActivity(intent)
+            } catch (t2: Throwable) {
+                android.util.Log.w("StealthTile", "fallback launch failed", t2)
+            }
         }
     }
 
