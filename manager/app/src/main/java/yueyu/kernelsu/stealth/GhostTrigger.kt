@@ -25,6 +25,7 @@ object GhostTrigger {
     private const val DIR = "/data/adb/yueyu"
     private const val SCRIPT = "$DIR/trigger.sh"
     private const val PIDFILE = "$DIR/trigger.pid"
+    private const val SEQFILE = "$DIR/trigger.seq"
     private const val SERVICE = "/data/adb/service.d/99-yueyu-trigger.sh"
 
     /** 可选序列：内部表示 → 界面文案。 */
@@ -69,6 +70,12 @@ object GhostTrigger {
             # 记 pid：pgrep -f 会匹配到调用它的那条 root 命令行本身（含脚本路径），
             # 于是「明明没在跑」也会被判成在跑，永远不会重启监听。用 pid 文件才准。
             echo ${'$'}${'$'} > __PIDFILE__
+
+            # 关键：从 App 里 setsid 出来的进程仍留在 apps/<uid>/... 这个 cgroup 下，
+            # am force-stop 会按 cgroup 把整组杀掉 —— 监听活不过一次「强行停止」，
+            # 而幽灵模式恰恰要求 App 不可见（用户必然 force-stop 它）。
+            # 先把自己挪到根 cgroup，之后 fork 的 getevent/awk 会继承，从此不受牵连。
+            echo -n ${'$'}${'$'} > /sys/fs/cgroup/cgroup.procs 2>/dev/null
 
             /system/bin/getevent -lt 2>/dev/null |
             /system/bin/awk -v seq="${'$'}{SEQ}" -v pkg="${'$'}{PKG}" '
@@ -117,7 +124,9 @@ object GhostTrigger {
             append("chmod 700 ").append(SCRIPT).append("; ")
             append("printf '#!/system/bin/sh\\n").append(SCRIPT)
                 .append(" >/dev/null 2>&1 &\\n' > ").append(SERVICE).append("; ")
-            append("chmod 700 ").append(SERVICE).append("; echo DONE")
+            append("chmod 700 ").append(SERVICE).append("; ")
+            append("echo ").append(seq).append(" > ").append(SEQFILE).append("; ")
+            append("echo DONE")
         }
         val out = sh(cmd)
         val ok = out?.contains("DONE") == true
@@ -127,8 +136,12 @@ object GhostTrigger {
 
     // pkill -f '<脚本路径>' 会连带杀掉执行它的这条 root shell（cmdline 里含同一路径），
     // 后面的启动命令就再也执行不到；用 "[t]rigger.sh" 让正则不匹配自身字面量。
+    // kill 光 sh 的 pid 不够：getevent / awk 是它的子进程，会活下来继续占着
+    // /dev/input 并被下一个实例叠加。setsid 让脚本成为 session leader（pid == pgid），
+    // 所以用负 pid 杀整组。
     private fun stopCmd(): String =
-        "[ -f $PIDFILE ] && kill \$(cat $PIDFILE) 2>/dev/null; " +
+        "[ -f $PIDFILE ] && { P=\$(cat $PIDFILE); kill -TERM -\$P 2>/dev/null; " +
+            "kill -TERM \$P 2>/dev/null; }; " +
             "pkill -f 'yueyu/[t]rigger[.]sh' 2>/dev/null; rm -f $PIDFILE; true"
 
     private fun start(): String? = sh(stopCmd() + "; setsid /system/bin/sh $SCRIPT </dev/null >/dev/null 2>&1 &")
@@ -171,13 +184,16 @@ object GhostTrigger {
     /** App 启动时调用：幽灵模式开着就确保监听在跑（进程可能被杀过）。 */
     fun ensureRunning(c: Context) {
         if (!StealthStore.isGhost(c)) return
-        // 脚本内容随序列变化，重装后再判断是否已在跑。
-        install(c, StealthStore.triggerSeq(c))
-        if (isRunning()) {
-            Log.i(TAG, "ensureRunning: already running")
+        val seq = StealthStore.triggerSeq(c)
+        // 先把「当前进程用的是哪套序列」读出来，再覆写脚本文件。
+        val applied = sh("cat $SEQFILE 2>/dev/null")?.trim().orEmpty()
+        install(c, seq)
+        if (isRunning() && applied == seq) {
+            Log.i(TAG, "ensureRunning: already running, seq=$seq")
             return
         }
+        // 序列变了（或进程没了）：必须重启，否则跑着的还是旧序列。
         start()
-        Log.i(TAG, "ensureRunning: started, running=${isRunning()}")
+        Log.i(TAG, "ensureRunning: started, seq=$seq (was '$applied'), running=${isRunning()}")
     }
 }
