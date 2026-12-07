@@ -345,10 +345,11 @@ static void initialize_fake_status()
 
     struct selinux_kernel_status *new_status = page_address(new_page);
     memcpy(new_status, status, sizeof(*status));
-    if (ksu_late_loaded) {
-        // In late_load mode the loader may have reloaded sepolicy before us,
-        // so the captured page is not stock. Serve what a stock boot ends
-        // with instead: exactly one policy load, never a reload.
+    {
+        // Publish the counters a stock boot ends with: exactly one policy load,
+        // never a reload. A late loader may have reloaded sepolicy before us,
+        // and some vendor ROMs load the policy twice on their own, so the
+        // captured page is not a reliable baseline.
         //
         // The counters must match the stock boot layout for this kernel, not a
         // self-chosen pair. Before 6.10 the first security_load_policy() skips
@@ -365,7 +366,7 @@ static void initialize_fake_status()
         new_status->sequence = 0;
         new_status->policyload = 0;
 #endif
-        if (!new_status->enforcing) {
+        if (ksu_late_loaded && !new_status->enforcing) {
             new_status->enforcing = 1;
         }
     }
@@ -601,13 +602,25 @@ void __init ksu_selinux_hide_init()
     if (ksu_register_feature_handler(&selinux_hide_handler)) {
         pr_err("Failed to register selinux_hide feature handler\n");
     }
-    if (ksu_selinux_hide_enabled) {
-        if (ksu_late_loaded) {
-            initialize_fake_status();
-        } else {
-            static_key_enable(&fake_status_initialize_key.key);
-        }
+    /*
+     * The status page is a report, not the policy object. Publish the counters a
+     * stock boot leaves behind even when the hide patch stays off: several
+     * vendor ROMs load the policy twice, which leaves sequence/policyload
+     * non-zero, while probes compare those counters against the live avc seqno
+     * and read the difference as a split. Reporting the initial counters keeps
+     * both views consistent without touching the real policydb, and because no
+     * setprocattr hook is installed here, context write timing stays stock.
+     */
+    if (ksu_late_loaded) {
+        initialize_fake_status();
     }
+    /*
+     * Keep the retry armed in the late-load path too: the status page may not
+     * exist yet when the module is loaded, and my_sel_open_handle_status()
+     * finishes the job on the first open. A normal boot disarms the key from
+     * post-fs-data instead.
+     */
+    static_key_enable(&fake_status_initialize_key.key);
     hook_selinux_status_open();
 }
 
