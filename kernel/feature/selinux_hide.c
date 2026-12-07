@@ -33,12 +33,15 @@
 
 static DEFINE_MUTEX(selinux_hide_mutex);
 /*
- * Enabled by default: the manager cannot ask the user to "save feature and
- * reboot" on a fresh install, and an exposed ksu_file context is what local
- * integrity checkers flag first. Users can still turn it off from the
- * manager, in which case the persisted feature config wins at boot.
+ * Disabled by default. The ksu types are renamed (yueyu_root / yueyu_file), so
+ * there is no ksu string left in the live policy for checkers to match, and
+ * the hide patch is the only thing that can make the status page disagree with
+ * the live avc counters. A late-loaded ko can never obtain backup_sepolicy in
+ * the first place, so enabling it there only produces a half-applied state.
+ * Users can still turn it on from the manager; the persisted feature config
+ * wins at boot.
  */
-static bool ksu_selinux_hide_enabled __read_mostly = true;
+static bool ksu_selinux_hide_enabled __read_mostly = false;
 static bool ksu_selinux_hide_running __read_mostly = false;
 
 enum sel_inos {
@@ -521,6 +524,8 @@ static const struct ksu_feature_handler selinux_hide_handler = {
 
 void ksu_selinux_hide_handle_second_stage()
 {
+    if (!ksu_selinux_hide_enabled)
+        return;
     initialize_fake_status();
     // https://github.com/torvalds/linux/blame/e8c2f9fdadee7cbc75134dc463c1e0d856d6e5c7/security/selinux/selinuxfs.c#L2014
     if (fake_status) {
@@ -555,7 +560,7 @@ void ksu_selinux_hide_apply_default()
 void ksu_selinux_hide_handle_post_fs_data()
 {
     static_key_disable(&fake_status_initialize_key.key);
-    if (!fake_status) {
+    if (ksu_selinux_hide_enabled && !fake_status) {
         pr_err("selinux_hide: fake status is not initialized after post-fs-data!\n");
     }
 }
@@ -587,10 +592,12 @@ void __init ksu_selinux_hide_init()
     if (ksu_register_feature_handler(&selinux_hide_handler)) {
         pr_err("Failed to register selinux_hide feature handler\n");
     }
-    if (ksu_late_loaded) {
-        initialize_fake_status();
-    } else {
-        static_key_enable(&fake_status_initialize_key.key);
+    if (ksu_selinux_hide_enabled) {
+        if (ksu_late_loaded) {
+            initialize_fake_status();
+        } else {
+            static_key_enable(&fake_status_initialize_key.key);
+        }
     }
     hook_selinux_status_open();
 }
