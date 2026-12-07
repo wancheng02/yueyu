@@ -372,6 +372,19 @@ static void initialize_fake_status()
         }
     }
 
+    /*
+     * Publish the same counters in the live page. Probes that mmap the status
+     * file never enter the open hook below; they map selinux_state.status_page
+     * directly, so a page still carrying the vendor's extra policy load reads
+     * as a reload no matter what the open hook answers. This page is a report
+     * of the last load, not the policydb, so writing it changes no decision.
+     */
+    status->sequence = new_status->sequence;
+    status->policyload = new_status->policyload;
+    if (new_status->enforcing && !status->enforcing) {
+        status->enforcing = new_status->enforcing;
+    }
+
     fake_status = new_page;
     pr_info("initialize_fake_status initialized: sequence=%d, policyload=%d, enforcing=%d\n", new_status->sequence,
             new_status->policyload, new_status->enforcing);
