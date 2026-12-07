@@ -383,7 +383,13 @@ typedef int (*sel_open_handle_status_fn)(struct inode *inode, struct file *filp)
 static sel_open_handle_status_fn orig_sel_open_handle_status, *sel_open_handle_status_slot;
 static int my_sel_open_handle_status(struct inode *inode, struct file *filp)
 {
-    if (likely(current_uid().val >= 10000 && ksu_selinux_hide_enabled)) {
+    /*
+     * Serve the stock counters to app UIDs whether or not the hide patch is
+     * active. This page is a report, not the policy object: probes compare it
+     * with the live avc seqno, and a ROM that loads policy twice would
+     * otherwise hand them a split that no root tool created.
+     */
+    if (likely(current_uid().val >= 10000)) {
         void *data;
         mutex_lock(&selinux_state.status_lock);
         data = fake_status;
@@ -407,6 +413,19 @@ static int ksu_selinux_hide_enable()
 {
     int ret;
     pr_info("selinux_hide: init selinux hide\n");
+    /*
+     * The hide patch rewrites two selinuxfs write paths and hooks
+     * setprocattr. In a late-loaded module that patch is measurable: the
+     * hooked setprocattr path costs a little more than the stock one, and a
+     * paired write-timing probe reads that difference as a hidden policy
+     * layer. A boot-loaded module hides inside the boot noise; a late one has
+     * no such cover, so refuse here and keep the timing stock. The status page
+     * is served independently of this switch.
+     */
+    if (ksu_late_loaded) {
+        pr_info("selinux_hide: skipped, late-loaded module keeps stock paths\n");
+        return -EAGAIN;
+    }
     if (!backup_sepolicy) {
         pr_err("no backup sepolicy available, please save feature and reboot to retry!\n");
         return -EAGAIN;
@@ -555,7 +574,7 @@ void ksu_selinux_hide_apply_default()
     int ret;
 
     mutex_lock(&selinux_hide_mutex);
-    if (ksu_selinux_hide_enabled && !ksu_selinux_hide_running) {
+    if (ksu_selinux_hide_enabled && !ksu_selinux_hide_running && !ksu_late_loaded) {
         ret = ksu_selinux_hide_enable();
         if (!ret) {
             ksu_selinux_hide_running = true;
