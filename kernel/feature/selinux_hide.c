@@ -345,15 +345,14 @@ static void initialize_fake_status()
     if (ksu_late_loaded) {
         // In late_load mode the loader may have reloaded sepolicy before us,
         // so the captured page is not stock. Serve what a stock boot ends
-        // with instead: creation sentinel below 6.10, one load plus one
-        // setenforce above.
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0)
-        new_status->sequence = 4;
+        // with instead: exactly one policy load.
+        //
+        // The AVC seqno oracle compares this page's counters against the live
+        // avc seqno. Emitting 0 below 6.10 makes the two disagree even when
+        // nothing is hidden, which is a self-inflicted tell, so keep both
+        // counters at the single-load stock value on every version.
+        new_status->sequence = 1;
         new_status->policyload = 1;
-#else
-        new_status->sequence = 0;
-        new_status->policyload = 0;
-#endif
         if (!new_status->enforcing) {
             new_status->enforcing = 1;
         }

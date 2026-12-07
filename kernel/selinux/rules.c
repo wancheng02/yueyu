@@ -27,17 +27,27 @@ extern int avc_ss_reset(u32 seqno);
 extern int avc_ss_reset(struct selinux_avc *avc, u32 seqno);
 #endif
 // reset avc cache table, otherwise the new rules will not take effect if already denied
+/*
+ * Reload seqno published to the AVC and to the status page.
+ *
+ * Upstream userspace reloads the policy through security_load_policy(), which
+ * publishes a non-zero seqno (the first boot load is 1). Resetting with 0 here
+ * leaves selinuxfs/status reporting policyload = 0 while the live AVC seqno is
+ * already 1, and an inconsistency report compares exactly these two counters.
+ * Publishing 1 keeps the pair aligned and still invalidates the cache.
+ */
+#define KSU_AVC_RESET_SEQNO 1
 static void reset_avc_cache()
 {
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 4, 0))
-    avc_ss_reset(0);
-    selnl_notify_policyload(0);
-    selinux_status_update_policyload(0);
+    avc_ss_reset(KSU_AVC_RESET_SEQNO);
+    selnl_notify_policyload(KSU_AVC_RESET_SEQNO);
+    selinux_status_update_policyload(KSU_AVC_RESET_SEQNO);
 #else
     struct selinux_avc *avc = selinux_state.avc;
-    avc_ss_reset(avc, 0);
-    selnl_notify_policyload(0);
-    selinux_status_update_policyload(&selinux_state, 0);
+    avc_ss_reset(avc, KSU_AVC_RESET_SEQNO);
+    selnl_notify_policyload(KSU_AVC_RESET_SEQNO);
+    selinux_status_update_policyload(&selinux_state, KSU_AVC_RESET_SEQNO);
 #endif
     selinux_xfrm_notify_policyload();
 }
