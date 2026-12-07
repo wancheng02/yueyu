@@ -348,14 +348,23 @@ static void initialize_fake_status()
     if (ksu_late_loaded) {
         // In late_load mode the loader may have reloaded sepolicy before us,
         // so the captured page is not stock. Serve what a stock boot ends
-        // with instead: exactly one policy load.
+        // with instead: exactly one policy load, never a reload.
         //
-        // The AVC seqno oracle compares this page's counters against the live
-        // avc seqno. Emitting 0 below 6.10 makes the two disagree even when
-        // nothing is hidden, which is a self-inflicted tell, so keep both
-        // counters at the single-load stock value on every version.
-        new_status->sequence = 1;
+        // The counters must match the stock boot layout for this kernel, not a
+        // self-chosen pair. Before 6.10 the first security_load_policy() skips
+        // selinux_status_update_policyload(), so the page keeps the zeroed
+        // counters it was allocated with (sequence=0, policyload=0) while the
+        // live avc seqno is already 1. From 6.10 the same boot path publishes
+        // the load: the page reads sequence=4, policyload=1. Publishing
+        // anything else hands a consistency probe a reload that stock never
+        // performs.
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0))
+        new_status->sequence = 4;
         new_status->policyload = 1;
+#else
+        new_status->sequence = 0;
+        new_status->policyload = 0;
+#endif
         if (!new_status->enforcing) {
             new_status->enforcing = 1;
         }
