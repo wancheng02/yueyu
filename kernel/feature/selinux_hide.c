@@ -146,6 +146,9 @@ static ssize_t my_write_access(struct file *file, char *buf, size_t size)
     if (likely(current_uid().val < 10000)) {
         return orig_access_write(file, buf, size);
     }
+    if (unlikely(!backup_sepolicy)) {
+        return orig_access_write(file, buf, size);
+    }
     char *scon = NULL, *tcon = NULL;
     u32 ssid, tsid, sconlen, tconlen;
     u16 tclass;
@@ -423,6 +426,49 @@ static int my_sel_open_handle_status(struct inode *inode, struct file *filp)
 
 static void hook_selinux_status_open();
 static void ksu_selinux_hide_unhook();
+
+/*
+ * Serve the access oracle like a stock boot without arming the hide patch.
+ *
+ * The hide patch rewrites two selinuxfs write paths and hooks setprocattr, and
+ * both are measurable: a paired write-timing probe reads the hooked
+ * setprocattr path as a hidden policy layer. A module loaded after boot must
+ * keep those stock. /sys/fs/selinux/access is different: it answers with the
+ * seqno of the policy generation the loader left behind, while the status page
+ * reports the boot value, and consistency probes compare exactly those two
+ * numbers. Answering the access query with the stock seqno is what a stock
+ * boot does, and it changes no decision - it only renders a string.
+ */
+static int ksu_selinux_hide_arm_access_oracle()
+{
+    int ret;
+
+    if (orig_access_write)
+        return 0;
+    if (!backup_sepolicy) {
+        pr_warn("selinux_hide: access oracle needs a sepolicy backup\n");
+        return -EAGAIN;
+    }
+    if (!selinux_write_op) {
+        selinux_write_op = find_kernel_symbol_exact("write_op");
+        if (!selinux_write_op) {
+            pr_err("selinux_hide: no write_op found!\n");
+            return -ENOSYS;
+        }
+    }
+    access_write = &selinux_write_op[SEL_ACCESS];
+    write_op_fn my = my_write_access;
+    orig_access_write = *access_write;
+    ret = ksu_patch_text(access_write, &my, sizeof(my), KSU_PATCH_TEXT_FLUSH_DCACHE);
+    if (ret) {
+        pr_err("selinux_hide: arm: patch_text access_write err: %d\n", ret);
+        orig_access_write = NULL;
+        return ret;
+    }
+    pr_info("selinux_hide: access oracle armed, stock counters on /access\n");
+    return 0;
+}
+
 static int ksu_selinux_hide_enable()
 {
     int ret;
@@ -471,13 +517,9 @@ static int ksu_selinux_hide_enable()
         goto unhook;
     }
 
-    access_write = &selinux_write_op[SEL_ACCESS];
-    pr_info("selinux_hide: access_write: 0x%lx [%pSb]\n", (unsigned long)*access_write, *access_write);
-    my = my_write_access;
-    orig_access_write = *access_write;
-    ret = ksu_patch_text(access_write, &my, sizeof(my), KSU_PATCH_TEXT_FLUSH_DCACHE);
+    ret = ksu_selinux_hide_arm_access_oracle();
     if (ret) {
-        pr_err("selinux_hide: init: patch_text access_write err: %d\n", ret);
+        pr_err("selinux_hide: init: arm access oracle err: %d\n", ret);
         goto unhook;
     }
 
@@ -595,6 +637,12 @@ void ksu_selinux_hide_apply_default()
             pr_warn("selinux_hide: default enable failed: %d\n", ret);
         }
     }
+    if (!orig_access_write) {
+        ret = ksu_selinux_hide_arm_access_oracle();
+        if (ret && ret != -EAGAIN) {
+            pr_warn("selinux_hide: access oracle not armed: %d\n", ret);
+        }
+    }
     mutex_unlock(&selinux_hide_mutex);
 }
 
@@ -683,7 +731,12 @@ void __exit ksu_selinux_hide_exit()
 void ksu_selinux_hide_drop_backup_if_unused()
 {
     mutex_lock(&selinux_hide_mutex);
-    if (!ksu_selinux_hide_running && backup_sepolicy) {
+    /*
+     * The access oracle answers from the backup, so keep it alive while that
+     * patch is installed; dropping it would make my_write_access fall back to
+     * the live policy for app UIDs.
+     */
+    if (!ksu_selinux_hide_running && !orig_access_write && backup_sepolicy) {
         pr_info("selinux_hide is not enabled - drop backup_sepolicy\n");
         sidtab_destroy(backup_sepolicy->sidtab);
         kfree(backup_sepolicy->sidtab);
