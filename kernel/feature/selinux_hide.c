@@ -12,6 +12,7 @@
 #include <linux/printk.h>
 #include <linux/string.h>
 #include <linux/fs.h>
+#include <linux/kernel.h>
 #include <asm-generic/errno-base.h>
 #include <net/genetlink.h>
 #include <linux/moduleparam.h>
@@ -415,15 +416,16 @@ static int ksu_selinux_hide_enable()
     pr_info("selinux_hide: init selinux hide\n");
     /*
      * The hide patch rewrites two selinuxfs write paths and hooks
-     * setprocattr. In a late-loaded module that patch is measurable: the
-     * hooked setprocattr path costs a little more than the stock one, and a
-     * paired write-timing probe reads that difference as a hidden policy
-     * layer. A boot-loaded module hides inside the boot noise; a late one has
-     * no such cover, so refuse here and keep the timing stock. The status page
-     * is served independently of this switch.
+     * setprocattr. Both are measurable: the hooked setprocattr path costs a
+     * little more than the stock one, and a paired write-timing probe reads
+     * that difference as a hidden policy layer. A patch applied while the
+     * kernel boots disappears into the boot noise; one applied after user
+     * space is up (an insmod from a root shell, a privilege tool that only
+     * runs later) has no such cover. Refuse the latter and keep the stock
+     * paths. The status page is served independently of this switch.
      */
-    if (ksu_late_loaded) {
-        pr_info("selinux_hide: skipped, late-loaded module keeps stock paths\n");
+    if (ksu_late_loaded || system_state != SYSTEM_BOOTING) {
+        pr_info("selinux_hide: skipped, loaded after boot keeps stock paths\n");
         return -EAGAIN;
     }
     if (!backup_sepolicy) {
@@ -497,14 +499,11 @@ static void ksu_selinux_hide_unhook()
             pr_err("selinux_hide: exit: patch_text access_write err: %d\n", ret);
         }
     }
-    if (sel_open_handle_status_slot && orig_sel_open_handle_status) {
-        ret = ksu_patch_text(sel_open_handle_status_slot, &orig_sel_open_handle_status,
-                             sizeof(orig_sel_open_handle_status), KSU_PATCH_TEXT_FLUSH_DCACHE);
-        orig_sel_open_handle_status = NULL;
-        if (ret) {
-            pr_err("selinux_hide: exit: patch_text sel_open_handle_status err: %d\n", ret);
-        }
-    }
+    /*
+     * The status page hook is deliberately left in place: it is not part of
+     * the hide patch, and it keeps telling app UIDs the stock counters even
+     * while the patch is off. Only the module exit path takes it down.
+     */
     ksu_lsm_unhook(&selinux_setprocattr_hook);
 }
 
@@ -574,7 +573,7 @@ void ksu_selinux_hide_apply_default()
     int ret;
 
     mutex_lock(&selinux_hide_mutex);
-    if (ksu_selinux_hide_enabled && !ksu_selinux_hide_running && !ksu_late_loaded) {
+    if (ksu_selinux_hide_enabled && !ksu_selinux_hide_running && !ksu_late_loaded && system_state == SYSTEM_BOOTING) {
         ret = ksu_selinux_hide_enable();
         if (!ret) {
             ksu_selinux_hide_running = true;
@@ -645,12 +644,21 @@ void __init ksu_selinux_hide_init()
 
 void __exit ksu_selinux_hide_exit()
 {
+    int ret;
     mutex_lock(&selinux_hide_mutex);
     if (ksu_selinux_hide_running) {
         ksu_selinux_hide_disable();
         ksu_selinux_hide_running = false;
     }
     mutex_unlock(&selinux_hide_mutex);
+    if (sel_open_handle_status_slot && orig_sel_open_handle_status) {
+        ret = ksu_patch_text(sel_open_handle_status_slot, &orig_sel_open_handle_status,
+                             sizeof(orig_sel_open_handle_status), KSU_PATCH_TEXT_FLUSH_DCACHE);
+        orig_sel_open_handle_status = NULL;
+        if (ret) {
+            pr_err("selinux_hide: exit: patch_text sel_open_handle_status err: %d\n", ret);
+        }
+    }
     ksu_unregister_feature_handler(KSU_FEATURE_SELINUX_HIDE);
     mutex_lock(&selinux_state.status_lock);
     if (fake_status)
