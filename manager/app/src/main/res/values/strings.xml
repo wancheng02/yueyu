@@ -241,6 +241,16 @@
     <string name="stealth_key_up">Volume up</string>
     <string name="stealth_key_down">Volume down</string>
     <string name="stealth_launch_app">Where the keys work</string>
+    <string name="stealth_auto_group">App-triggered hiding</string>
+    <string name="settings_auto_hide">App-triggered hiding</string>
+    <string name="settings_auto_hide_on_summary">This app is uninstalled while the selected apps are in front, and installed back after they close</string>
+    <string name="settings_auto_hide_off_summary">Uninstall this app when the selected apps open, install it back when they close</string>
+    <string name="settings_auto_hide_no_targets">No apps selected yet — tap "Trigger apps" below to add some</string>
+    <string name="settings_auto_hide_failed">Could not install the watcher (root required)</string>
+    <string name="settings_auto_hide_apps">Trigger apps</string>
+    <string name="stealth_auto_summary_none">None selected</string>
+    <string name="stealth_auto_summary_one">%1$s</string>
+    <string name="stealth_auto_summary_many">%1$s and %2$d apps</string>
     <string name="stealth_launch_any">Any app</string>
     <string name="stealth_launch_pick">Choose apps</string>
     <string name="stealth_launch_search">Search apps</string>

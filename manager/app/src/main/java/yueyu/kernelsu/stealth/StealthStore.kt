@@ -55,6 +55,15 @@ object StealthStore {
      */
     private const val KEY_ALLOW_PKGS = "allow_pkgs"
 
+    /**
+     * 应用触发隐身：这些应用在前台时管理器会把自己卸掉，离开后装回。
+     *
+     * 开关与列表都要能在卸载-装回的来回中活下来，所以守护进程会把整个
+     * prefs 文件备份到 /data/adb/yueyu，装回时写回。
+     */
+    private const val KEY_AUTO_HIDE = "auto_hide"
+    private const val KEY_AUTO_HIDE_PKGS = "auto_hide_pkgs"
+
     const val ALIAS_CLASS = "yueyu.kernelsu.stealth.LauncherAlias"
     const val TILE_CLASS = "yueyu.kernelsu.stealth.StealthTile"
 
@@ -92,6 +101,27 @@ object StealthStore {
 
     fun setAllowList(c: Context, pkgs: List<String>) {
         setAllowPkgs(c, pkgs.distinct().joinToString(","))
+    }
+
+    /** 应用触发隐身总开关。 */
+    fun isAutoHide(c: Context): Boolean = prefs(c).getBoolean(KEY_AUTO_HIDE, false)
+
+    fun setAutoHide(c: Context, on: Boolean) {
+        prefs(c).edit().putBoolean(KEY_AUTO_HIDE, on).apply()
+    }
+
+    /** 触发卸载的应用列表（包名，逗号分隔）。 */
+    fun autoHidePkgs(c: Context): String = prefs(c).getString(KEY_AUTO_HIDE_PKGS, "") ?: ""
+
+    fun setAutoHidePkgs(c: Context, pkgs: String) {
+        prefs(c).edit().putString(KEY_AUTO_HIDE_PKGS, pkgs).apply()
+    }
+
+    fun autoHideList(c: Context): List<String> =
+        autoHidePkgs(c).split(',').map { it.trim() }.filter { it.isNotEmpty() }
+
+    fun setAutoHideTargets(c: Context, pkgs: List<String>) {
+        setAutoHidePkgs(c, pkgs.distinct().joinToString(","))
     }
 
     fun isEntryHintShown(c: Context): Boolean = prefs(c).getBoolean(KEY_HINT, false)

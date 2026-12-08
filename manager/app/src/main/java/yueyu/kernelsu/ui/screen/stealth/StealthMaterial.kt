@@ -16,7 +16,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Hearing
-import androidx.compose.material.icons.filled.Launch
+import androidx.compose.material.icons.automirrored.filled.Launch
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Icon
@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import yueyu.kernelsu.R
 import yueyu.kernelsu.stealth.AppPickerDialog
+import yueyu.kernelsu.stealth.AutoHide
 import yueyu.kernelsu.stealth.GhostTrigger
 import yueyu.kernelsu.stealth.LaunchTargets
 import yueyu.kernelsu.stealth.StealthStore
@@ -67,6 +68,14 @@ fun StealthPagerMaterial(bottomInnerPadding: Dp) {
     var seq by rememberSaveable { mutableStateOf(StealthStore.triggerSeq(context)) }
     var allow by rememberSaveable { mutableStateOf(StealthStore.allowPkgs(context)) }
     var showPicker by remember { mutableStateOf(false) }
+    var autoHideOn by rememberSaveable { mutableStateOf(StealthStore.isAutoHide(context)) }
+    // List<String> 无法直接被 rememberSaveable 保存，这里用逗号串承载。
+    var autoPkgs by rememberSaveable { mutableStateOf(StealthStore.autoHidePkgs(context)) }
+    var showAutoPicker by remember { mutableStateOf(false) }
+    val autoTargets = remember(autoPkgs) {
+        autoPkgs.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+    }
+    val autoLabel = remember(autoPkgs) { LaunchTargets.summarizeShort(context, autoTargets) }
     val keyLabels = GhostTrigger.KEYS.map {
         if (it.first == "up") stringResource(R.string.stealth_key_up)
         else stringResource(R.string.stealth_key_down)
@@ -203,7 +212,7 @@ fun StealthPagerMaterial(bottomInnerPadding: Dp) {
                                 supportingContent = { Text(allowLabel) },
                                 leadingContent = {
                                     Icon(
-                                        Icons.Filled.Launch,
+                                        Icons.AutoMirrored.Filled.Launch,
                                         stringResource(id = R.string.stealth_launch_app),
                                     )
                                 },
@@ -216,8 +225,75 @@ fun StealthPagerMaterial(bottomInnerPadding: Dp) {
                 },
             )
 
+            SegmentedColumn(
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 13.dp),
+                title = stringResource(id = R.string.stealth_auto_group),
+                content = listOf(
+                    {
+                        SegmentedSwitchItem(
+                            icon = Icons.AutoMirrored.Filled.Launch,
+                            title = stringResource(id = R.string.settings_auto_hide),
+                            summary = stringResource(
+                                id = when {
+                                    autoHideOn && autoTargets.isEmpty() ->
+                                        R.string.settings_auto_hide_no_targets
+                                    autoHideOn -> R.string.settings_auto_hide_on_summary
+                                    else -> R.string.settings_auto_hide_off_summary
+                                }
+                            ),
+                            checked = autoHideOn,
+                            enabled = !busy,
+                            onCheckedChange = { target ->
+                                if (target && autoTargets.isEmpty()) {
+                                    // 没有目标等于不生效：先让用户选，选完再开。
+                                    showAutoPicker = true
+                                } else {
+                                    run({ AutoHide.apply(context, target, autoTargets) }) { ok ->
+                                        autoHideOn = if (target) ok else false
+                                    }
+                                }
+                            },
+                        )
+                    },
+                    {
+                        SegmentedListItem(
+                            onClick = { showAutoPicker = true },
+                            enabled = !busy,
+                            headlineContent = { Text(stringResource(id = R.string.settings_auto_hide_apps)) },
+                            supportingContent = { Text(autoLabel) },
+                            leadingContent = {
+                                Icon(
+                                    Icons.Filled.Tune,
+                                    stringResource(id = R.string.settings_auto_hide_apps),
+                                )
+                            },
+                            trailingContent = {
+                                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null)
+                            },
+                        )
+                    },
+                ),
+            )
+
             Spacer(Modifier.height(bottomInnerPadding + 8.dp))
         }
+    }
+
+    if (showAutoPicker) {
+        AppPickerDialog(
+            selected = autoTargets,
+            onConfirm = { next ->
+                val list = next.distinct()
+                autoPkgs = list.joinToString(",")
+                showAutoPicker = false
+                val wantOn = list.isNotEmpty()
+                run({ AutoHide.apply(context, wantOn, list) }) { ok ->
+                    autoHideOn = if (wantOn) ok else false
+                    if (!wantOn) autoPkgs = StealthStore.autoHidePkgs(context)
+                }
+            },
+            onDismiss = { showAutoPicker = false },
+        )
     }
 
     if (showPicker) {

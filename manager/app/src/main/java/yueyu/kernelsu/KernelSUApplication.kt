@@ -9,6 +9,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import yueyu.kernelsu.data.repository.SettingsRepositoryImpl
+import yueyu.kernelsu.stealth.AutoHide
 import yueyu.kernelsu.stealth.GhostTrigger
 import yueyu.kernelsu.stealth.StealthStore
 import yueyu.kernelsu.ui.viewmodel.SuperUserViewModel
@@ -51,6 +52,10 @@ class KernelSUApplication : Application(), ViewModelStoreOwner {
         // 再按「磁贴是否真的在控制中心」决定图标去留。顺序不能反——
         // 先判图标会因为还没磁贴而把图标放出来。
         Thread {
+            // 应用触发隐身独立于另外两种隐藏方式：幽灵模式开着也要跑，
+            // 因为它管的是「管理器这个包在不在」，和图标/磁贴/按键无关。
+            runCatching { AutoHide.ensureRunning(this) }
+                .onFailure { android.util.Log.w("KernelSUApplication", "AutoHide.ensureRunning", it) }
             // 幽灵模式优先级最高：图标和磁贴都不许回来，只保证按键监听在跑。
             if (StealthStore.isGhost(this)) {
                 runCatching { GhostTrigger.ensureRunning(this) }

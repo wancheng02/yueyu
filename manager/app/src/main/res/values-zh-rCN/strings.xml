@@ -324,6 +324,17 @@
     <string name="stealth_key_up">音量上</string>
     <string name="stealth_key_down">音量下</string>
     <string name="stealth_launch_app">按键生效范围</string>
+    <string name="stealth_auto_group">应用触发隐身</string>
+    <string name="settings_auto_hide">应用触发隐身</string>
+    <string name="settings_auto_hide_on_summary">选中的应用在前台时本应用会被卸载，离开后自动装回</string>
+    <string name="settings_auto_hide_off_summary">选中应用打开时自动卸载本应用，关闭后自动装回</string>
+    <string name="settings_auto_hide_no_targets">还没有选择应用，点下面的「触发应用」添加</string>
+    <string name="settings_auto_hide_failed">安装失败（需要 root）</string>
+    <string name="settings_auto_hide_apps">触发应用</string>
+    <string name="stealth_auto_any">未选择</string>
+    <string name="stealth_auto_summary_none">未选择</string>
+    <string name="stealth_auto_summary_one">%1$s</string>
+    <string name="stealth_auto_summary_many">%1$s 等 %2$d 个应用</string>
     <string name="stealth_launch_any">任何应用</string>
     <string name="stealth_launch_pick">选择应用</string>
     <string name="stealth_launch_search">搜索应用</string>

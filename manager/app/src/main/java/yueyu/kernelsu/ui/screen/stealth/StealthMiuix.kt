@@ -18,7 +18,7 @@ import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Hearing
-import androidx.compose.material.icons.rounded.Launch
+import androidx.compose.material.icons.automirrored.rounded.Launch
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.runtime.Composable
@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import yueyu.kernelsu.R
 import yueyu.kernelsu.stealth.AppPickerDialog
+import yueyu.kernelsu.stealth.AutoHide
 import yueyu.kernelsu.stealth.GhostTrigger
 import yueyu.kernelsu.stealth.LaunchTargets
 import yueyu.kernelsu.stealth.StealthStore
@@ -79,6 +80,14 @@ fun StealthPagerMiuix(bottomInnerPadding: Dp) {
     var seq by rememberSaveable { mutableStateOf(StealthStore.triggerSeq(context)) }
     var allow by rememberSaveable { mutableStateOf(StealthStore.allowPkgs(context)) }
     var showPicker by remember { mutableStateOf(false) }
+    var autoHideOn by rememberSaveable { mutableStateOf(StealthStore.isAutoHide(context)) }
+    // List<String> 无法直接被 rememberSaveable 保存，这里用逗号串承载。
+    var autoPkgs by rememberSaveable { mutableStateOf(StealthStore.autoHidePkgs(context)) }
+    var showAutoPicker by remember { mutableStateOf(false) }
+    val autoTargets = remember(autoPkgs) {
+        autoPkgs.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+    }
+    val autoLabel = remember(autoPkgs) { LaunchTargets.summarizeShort(context, autoTargets) }
     val keyLabels = GhostTrigger.KEYS.map {
         if (it.first == "up") stringResource(R.string.stealth_key_up)
         else stringResource(R.string.stealth_key_down)
@@ -246,7 +255,7 @@ fun StealthPagerMiuix(bottomInnerPadding: Dp) {
                                 summary = allowLabel,
                                 startAction = {
                                     Icon(
-                                        Icons.Rounded.Launch,
+                                        Icons.AutoMirrored.Rounded.Launch,
                                         modifier = Modifier.padding(end = 6.dp),
                                         contentDescription = stringResource(id = R.string.stealth_launch_app),
                                         tint = colorScheme.onBackground,
@@ -260,10 +269,83 @@ fun StealthPagerMiuix(bottomInnerPadding: Dp) {
                 }
 
                 item {
+                    GroupLabel(
+                        text = stringResource(id = R.string.stealth_auto_group),
+                        modifier = Modifier.padding(start = 6.dp, top = 18.dp, bottom = 6.dp),
+                    )
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        SwitchPreference(
+                            title = stringResource(id = R.string.settings_auto_hide),
+                            summary = stringResource(
+                                id = when {
+                                    autoHideOn && autoTargets.isEmpty() ->
+                                        R.string.settings_auto_hide_no_targets
+                                    autoHideOn -> R.string.settings_auto_hide_on_summary
+                                    else -> R.string.settings_auto_hide_off_summary
+                                }
+                            ),
+                            startAction = {
+                                Icon(
+                                    Icons.AutoMirrored.Rounded.Launch,
+                                    modifier = Modifier.padding(end = 6.dp),
+                                    contentDescription = stringResource(id = R.string.settings_auto_hide),
+                                    tint = colorScheme.onBackground,
+                                )
+                            },
+                            enabled = !busy,
+                            checked = autoHideOn,
+                            onCheckedChange = { target ->
+                                if (target && autoTargets.isEmpty()) {
+                                    // 没有目标就等于不开：直接弹选择器，选完再开。
+                                    showAutoPicker = true
+                                } else {
+                                    run({ AutoHide.apply(context, target, autoTargets) }) { ok ->
+                                        autoHideOn = if (target) ok else false
+                                    }
+                                }
+                            },
+                        )
+                        ArrowPreference(
+                            title = stringResource(id = R.string.settings_auto_hide_apps),
+                            summary = autoLabel,
+                            startAction = {
+                                Icon(
+                                    Icons.Rounded.Tune,
+                                    modifier = Modifier.padding(end = 6.dp),
+                                    contentDescription = stringResource(id = R.string.settings_auto_hide_apps),
+                                    tint = colorScheme.onBackground,
+                                )
+                            },
+                            enabled = !busy,
+                            onClick = { showAutoPicker = true },
+                        )
+                    }
+                }
+
+                item {
                     Spacer(Modifier.height(bottomInnerPadding + 12.dp))
                 }
             }
         }
+    }
+
+    if (showAutoPicker) {
+        AppPickerDialog(
+            selected = autoTargets,
+            onConfirm = { next ->
+                val list = next.distinct()
+                autoPkgs = list.joinToString(",")
+                showAutoPicker = false
+                // 选完立刻生效（此时开关可能是刚被点开的），列表为空则顺手关掉，
+                // 避免「开着但没有目标」这种空转状态。
+                val wantOn = list.isNotEmpty()
+                run({ AutoHide.apply(context, wantOn, list) }) { ok ->
+                    autoHideOn = if (wantOn) ok else false
+                    if (!wantOn) autoPkgs = StealthStore.autoHidePkgs(context)
+                }
+            },
+            onDismiss = { showAutoPicker = false },
+        )
     }
 
     if (showPicker) {

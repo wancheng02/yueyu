@@ -78,4 +78,19 @@ object LaunchTargets {
         if (pkgs.isEmpty()) return c.getString(R.string.stealth_launch_any)
         return pkgs.joinToString("、") { labelOf(c, it) }
     }
+
+    /**
+     * 紧凑摘要：最多列两个名字，剩下用「等 N 个」带过。
+     *
+     * 隐藏页的触发应用可能选十几二十个，全列出来会把整行撑开、点不动。
+     */
+    fun summarizeShort(c: Context, pkgs: List<String>): String {
+        if (pkgs.isEmpty()) return c.getString(R.string.stealth_auto_summary_none)
+        if (pkgs.size == 1) {
+            return c.getString(R.string.stealth_auto_summary_one, labelOf(c, pkgs[0]))
+        }
+        val head = pkgs.take(2).joinToString("、") { labelOf(c, it) }
+        return if (pkgs.size == 2) head
+        else c.getString(R.string.stealth_auto_summary_many, head, pkgs.size)
+    }
 }
