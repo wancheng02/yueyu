@@ -194,18 +194,44 @@ object AutoHide {
                 # 照抄目录的上下文；**不能**用 restorecon —— file_contexts 里
                 # app_data_file 不带类别，restorecon 会把 c<uid> 抹掉，App 又读不到。
                 # shared_prefs 在 App 首次启动前可能还没建，这里自己建并一并改类别。
+                #
+                # 写完必须回读校验：pm install 刚返回时系统还在给新 uid 铺数据目录，
+                # 这时写进去的东西会被系统自己的初始化覆盖掉（实测日志里 size= 是
+                # 空的，文件压根不在）。所以等目录稳定、写完核对字节数，不对就重试。
+                write_prefs() {
+                    i=0
+                    while [ "${'$'}i" -lt 20 ]; do
+                        [ -d "${'$'}d" ] && [ -f "${'$'}BAK" ] && break
+                        i=${'$'}(( i + 1 ))
+                        sleep 0.5
+                    done
+                    [ -f "${'$'}BAK" ] || { log "restore: 没有 prefs 快照"; return 1; }
+                    want=${'$'}(wc -c < "${'$'}BAK" 2>/dev/null)
+                    i=0
+                    while [ "${'$'}i" -lt 6 ]; do
+                        mkdir -p "${'$'}d/shared_prefs" 2>/dev/null
+                        cp -f "${'$'}BAK" "${'$'}PREFS" 2>/dev/null
+                        got=${'$'}(wc -c < "${'$'}PREFS" 2>/dev/null || echo 0)
+                        if [ "${'$'}got" = "${'$'}want" ]; then
+                            chown -R "${'$'}u:${'$'}u" "${'$'}d/shared_prefs" 2>/dev/null
+                            chmod 0771 "${'$'}d/shared_prefs" 2>/dev/null
+                            chmod 0660 "${'$'}PREFS" 2>/dev/null
+                            c1=${'$'}(ls -Zd "${'$'}d" 2>/dev/null | awk '{print ${'$'}1}')
+                            if [ -n "${'$'}c1" ]; then
+                                chcon "${'$'}c1" "${'$'}d/shared_prefs" 2>/dev/null
+                                chcon "${'$'}c1" "${'$'}PREFS" 2>/dev/null
+                            fi
+                            log "restore: prefs 已写回（uid=${'$'}u ctx=${'$'}c1 size=${'$'}got）"
+                            return 0
+                        fi
+                        i=${'$'}(( i + 1 ))
+                        sleep 0.5
+                    done
+                    log "restore: prefs 写回失败（期望 ${'$'}want 字节，实得 ${'$'}got），留给 App 自还原"
+                    return 1
+                }
                 if [ -f "${'$'}BAK" ] && [ -d "${'$'}d" ]; then
-                    [ -d "${'$'}d/shared_prefs" ] || mkdir -p "${'$'}d/shared_prefs" 2>/dev/null
-                    cp -f "${'$'}BAK" "${'$'}PREFS" 2>/dev/null
-                    chown -R "${'$'}u:${'$'}u" "${'$'}d/shared_prefs" 2>/dev/null
-                    chmod 0771 "${'$'}d/shared_prefs" 2>/dev/null
-                    chmod 0660 "${'$'}PREFS" 2>/dev/null
-                    c1=${'$'}(ls -Zd "${'$'}d" 2>/dev/null | awk '{print ${'$'}1}')
-                    if [ -n "${'$'}c1" ]; then
-                        chcon "${'$'}c1" "${'$'}d/shared_prefs" 2>/dev/null
-                        chcon "${'$'}c1" "${'$'}PREFS" 2>/dev/null
-                    fi
-                    log "restore: prefs 已写回（uid=${'$'}u ctx=${'$'}c1 size=$(wc -c < "${'$'}PREFS" 2>/dev/null)）"
+                    write_prefs
                 else
                     log "restore: 无快照或无数据目录，prefs 交给 App 自还原"
                 fi
