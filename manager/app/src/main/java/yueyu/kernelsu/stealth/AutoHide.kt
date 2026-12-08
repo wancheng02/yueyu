@@ -101,15 +101,21 @@ object AutoHide {
                 fi
             }
 
-            # 前台包名。dumpsys 有抖动，这里两种取法互为兜底。
+            # 前台包名。
+            #
+            # 以【当前焦点窗口】为准，activity 栈只做兜底：MIUI 的
+            # dumpsys activity activities 里 topResumedActivity 会滞后，
+            # 用户按 HOME 回桌面之后它还报着上一个应用，照它判断会反复
+            # 卸载管理器（实测 10:05:40 / 10:06:40 都是这么误判的）。
             fg_now() {
-                p=${'$'}(dumpsys activity activities 2>/dev/null \
-                    | grep -m1 -E 'mResumedActivity|topResumedActivity|ResumedActivity' \
+                p=${'$'}(dumpsys window 2>/dev/null \
+                    | grep -m1 -E 'mCurrentFocus|mFocusedApp' \
                     | grep -oE '[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+/[a-zA-Z0-9_.${'$'}]+' \
                     | head -1 | cut -d/ -f1)
+                # 焦点窗口偶尔是通知栏 / 输入法这类壳，取不到才回落。
                 if [ -z "${'$'}p" ]; then
-                    p=${'$'}(dumpsys window 2>/dev/null \
-                        | grep -m1 -E 'mCurrentFocus|mFocusedApp' \
+                    p=${'$'}(dumpsys activity activities 2>/dev/null \
+                        | grep -m1 -E 'mResumedActivity|topResumedActivity' \
                         | grep -oE '[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+/[a-zA-Z0-9_.${'$'}]+' \
                         | head -1 | cut -d/ -f1)
                 fi
@@ -141,9 +147,16 @@ object AutoHide {
             # 装回后只 pm enable 的话，用户可能既没桌面图标也没磁贴，入口全丢。
             # 和 StealthStore.refreshLauncher 同一套做法，重启桌面进程逼它重读。
             refresh_launcher() {
-                L=${'$'}(cmd shortcut get-default-launcher 2>/dev/null \\
-                    | sed -n 's/.*ComponentInfo{\([^/]*\)\/.*/\1/p' | head -n 1)
-                [ -n "${'$'}L" ] && am force-stop "${'$'}L" >/dev/null 2>&1
+                L=${'$'}(cmd shortcut get-default-launcher 2>/dev/null | sed -n 's/.*ComponentInfo{\([^/]*\)\/.*/\1/p' | head -n 1)
+                [ -n "${'$'}L" ] || return 0
+                # 桌面正占着焦点时不能只杀 —— 杀掉之后系统会把焦点还给上一个
+                # 任务（往往就是那个触发应用），守护进程下一轮就当成「用户又
+                # 打开它」再卸一次，装上卸下无限循环。所以杀了要立刻把它拉回来。
+                was=${'$'}(cat "${'$'}FGFILE" 2>/dev/null)
+                am force-stop "${'$'}L" >/dev/null 2>&1
+                if [ "${'$'}was" = "${'$'}L" ]; then
+                    am start -a android.intent.action.MAIN -c android.intent.category.HOME >/dev/null 2>&1
+                fi
                 return 0
             }
 
@@ -180,17 +193,21 @@ object AutoHide {
                 # 才是 App 能读的那套。root 复制进去的文件类别是自己那套，必须
                 # 照抄目录的上下文；**不能**用 restorecon —— file_contexts 里
                 # app_data_file 不带类别，restorecon 会把 c<uid> 抹掉，App 又读不到。
-                if [ -f "${'$'}BAK" ] && [ -d "${'$'}d/shared_prefs" ]; then
+                # shared_prefs 在 App 首次启动前可能还没建，这里自己建并一并改类别。
+                if [ -f "${'$'}BAK" ] && [ -d "${'$'}d" ]; then
+                    [ -d "${'$'}d/shared_prefs" ] || mkdir -p "${'$'}d/shared_prefs" 2>/dev/null
                     cp -f "${'$'}BAK" "${'$'}PREFS" 2>/dev/null
-                    chown "${'$'}u:${'$'}u" "${'$'}PREFS" 2>/dev/null
+                    chown -R "${'$'}u:${'$'}u" "${'$'}d/shared_prefs" 2>/dev/null
+                    chmod 0771 "${'$'}d/shared_prefs" 2>/dev/null
                     chmod 0660 "${'$'}PREFS" 2>/dev/null
                     c1=${'$'}(ls -Zd "${'$'}d" 2>/dev/null | awk '{print ${'$'}1}')
                     if [ -n "${'$'}c1" ]; then
+                        chcon "${'$'}c1" "${'$'}d/shared_prefs" 2>/dev/null
                         chcon "${'$'}c1" "${'$'}PREFS" 2>/dev/null
                     fi
-                    log "restore: prefs 已写回（uid=${'$'}u ctx=${'$'}c1）"
+                    log "restore: prefs 已写回（uid=${'$'}u ctx=${'$'}c1 size=$(wc -c < "${'$'}PREFS" 2>/dev/null)）"
                 else
-                    log "restore: 无备份或无数据目录，prefs 交给 App 自还原"
+                    log "restore: 无快照或无数据目录，prefs 交给 App 自还原"
                 fi
 
                 # 桌面图标：以 icon_shown 为准，和 StealthStore.enforceIconState 一致。
@@ -234,9 +251,14 @@ object AutoHide {
 
             do_uninstall() {
                 log "前台 ${'$'}1 在选中列表里，卸载管理器"
-                if [ -f "${'$'}PREFS" ]; then
+                # 备份只在还没有备份时做。装回后管理器是全新安装，prefs 可能
+                # 只有零星几个键（系统默认值），再备份一次会把上一份完整的
+                # 快照冲掉，那之后用户设置就真的找不回来了。
+                if [ -f "${'$'}PREFS" ] && [ ! -f "${'$'}BAK" ]; then
                     cp -f "${'$'}PREFS" "${'$'}BAK" 2>/dev/null
                     log "prefs 已备份 $(wc -c < "${'$'}BAK" 2>/dev/null) 字节"
+                elif [ -f "${'$'}BAK" ]; then
+                    log "已有快照，保留不覆盖"
                 else
                     log "没有 prefs 可备份（用户没动过隐藏设置）"
                 fi
