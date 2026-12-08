@@ -75,7 +75,14 @@ object AutoHide {
             LOG=/data/adb/yueyu/work/autohide.log
             GUARD=/data/adb/yueyu/work/.revive_guard
             COOL=/data/adb/yueyu/work/.install_cool
-            PREFS=/data/data/__PKG__/shared_prefs/yueyu_stealth.xml
+            # 守护进程是跨卸载存活的：它启动时继承的 mount namespace 里，
+            # /data/data/__PKG__ 是那一刻的 bind mount。管理器被卸载后那个
+            # 目录其实已经删了，这一挂就悬空（实测 ls 得到 uid 是上一任、
+            # size 0，往里 mkdir 直接 ENOENT，等多久都不会好）。所以取
+            # 路径一律走 /proc/1/root（init 的 namespace），那里才是真的。
+            DROOT=/proc/1/root
+            [ -d "${'$'}DROOT/data" ] || DROOT=
+            PREFS=${'$'}DROOT/data/data/__PKG__/shared_prefs/yueyu_stealth.xml
             SPEC='custom(__PKG__/.stealth.StealthTile)'
             ALIAS=__PKG__/yueyu.kernelsu.stealth.LauncherAlias
             TILE=__PKG__/yueyu.kernelsu.stealth.StealthTile
@@ -188,7 +195,9 @@ object AutoHide {
                     log "restore: 拿不到 uid，跳过状态还原"
                     return 1
                 fi
-                d=/data/data/${'$'}PKG
+                # 路径必须经 ${'$'}DROOT：本进程的 namespace 里这份挂载可能
+                # 还是上一任安装留下的空壳，见脚本头部 DROOT 的注释。
+                d=${'$'}DROOT/data/data/${'$'}PKG
                 # 装回后数据目录是系统新建的，类别（s0:c<uid-10000>,c256,c512,c768）
                 # 才是 App 能读的那套。root 复制进去的文件类别是自己那套，必须
                 # 照抄目录的上下文；**不能**用 restorecon —— file_contexts 里
