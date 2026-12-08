@@ -297,11 +297,20 @@ object AutoHide {
                 fi
 
                 # 幽灵模式：监听脚本在 /data/adb 没被卸载，重读 prefs 后拉起来。
+                # 拉起来之后必须回读 pid：脚本自己会因为 prefs 读不到而 exit 0，
+                # 那是静默失败，光看「有没有 setsid」是查不出来的。
                 if [ "${'$'}(pref ghost)" = "true" ] && [ -f "${'$'}TRIGGER" ]; then
                     if [ -f "${'$'}TRIGPID" ]; then
                         kill -TERM -${'$'}(cat "${'$'}TRIGPID" 2>/dev/null) 2>/dev/null
                     fi
+                    rm -f "${'$'}TRIGPID" 2>/dev/null
                     setsid /system/bin/sh "${'$'}TRIGGER" </dev/null >/dev/null 2>&1 &
+                    sleep 2
+                    if [ -f "${'$'}TRIGPID" ]; then
+                        log "幽灵模式监听已拉起 pid=$(cat "${'$'}TRIGPID")"
+                    else
+                        log "幽灵模式监听没起来，见 work/trigger.log"
+                    fi
                 fi
 
                 # 组件状态刚刚变过，桌面必须重读一次才看得到图标。

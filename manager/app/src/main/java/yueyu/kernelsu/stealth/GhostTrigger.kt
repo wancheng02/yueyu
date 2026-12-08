@@ -86,14 +86,29 @@ object GhostTrigger {
             SEQ=__SEQ__
             LAUNCHSH=/data/adb/yueyu/launch.sh
             ALLOWFILE=/data/adb/yueyu/allow.list
-            PREFS=/data/data/__PKG__/shared_prefs/yueyu_stealth.xml
+            # 本脚本同样跨卸载存活（守护进程在 restore 里把它 setsid 拉起来），
+            # 所以看到的 /data/data/__PKG__ 也可能是上一任安装留下的悬空挂载：
+            # grep 读不到文件就 exit 0，监听永远起不来。一律走 /proc/1/root。
+            DROOT=/proc/1/root
+            [ -d "${'$'}DROOT/data" ] || DROOT=
+            PREFS=${'$'}DROOT/data/data/__PKG__/shared_prefs/yueyu_stealth.xml
 
-            # 只在用户确实开着幽灵模式时继续（root 可读 app 的 prefs）
-            grep -q 'name="ghost" value="true"' "${'$'}{PREFS}" 2>/dev/null || exit 0
+            # 只在用户确实开着幽灵模式时继续（root 可读 app 的 prefs）。
+            # 起不来的原因必须留痕：之前这一行静默 exit 0，事后完全看不出
+            # 监听到底是「没被拉起」还是「拉起来自己退了」。
+            if ! grep -q 'name="ghost" value="true"' "${'$'}{PREFS}" 2>/dev/null; then
+                printf '[%s] ghost: prefs 不可读或 ghost 未开，退出（%s）\n' \
+                    "${'$'}(date '+%m-%d %H:%M:%S')" "${'$'}{PREFS}" \
+                    >> /data/adb/yueyu/work/trigger.log 2>/dev/null
+                exit 0
+            fi
 
             # 记 pid：pgrep -f 会匹配到调用它的那条 root 命令行本身（含脚本路径），
             # 于是「明明没在跑」也会被判成在跑，永远不会重启监听。用 pid 文件才准。
             echo ${'$'}${'$'} > __PIDFILE__
+            printf '[%s] ghost: 监听启动 pid=%s seq=%s\n' \
+                "${'$'}(date '+%m-%d %H:%M:%S')" "${'$'}${'$'}" "${'$'}{SEQ}" \
+                >> /data/adb/yueyu/work/trigger.log 2>/dev/null
 
             # 关键：从 App 里 setsid 出来的进程仍留在 apps/<uid>/... 这个 cgroup 下，
             # am force-stop 会按 cgroup 把整组杀掉 —— 监听活不过一次「强行停止」，
