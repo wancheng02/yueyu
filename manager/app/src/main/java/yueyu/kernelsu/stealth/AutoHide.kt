@@ -207,10 +207,14 @@ object AutoHide {
                     done
                     [ -f "${'$'}BAK" ] || { log "restore: 没有 prefs 快照"; return 1; }
                     want=${'$'}(wc -c < "${'$'}BAK" 2>/dev/null)
+                    # 失败原因不能再丢：原来的 2>/dev/null 让「到底是 mkdir 还是
+                    # cp 失败」无从判断，事后只能靠猜。统一落到 work/prefs.err。
+                    errf="${'$'}WORK/prefs.err"
+                    : > "${'$'}errf" 2>/dev/null
                     i=0
-                    while [ "${'$'}i" -lt 6 ]; do
-                        mkdir -p "${'$'}d/shared_prefs" 2>/dev/null
-                        cp -f "${'$'}BAK" "${'$'}PREFS" 2>/dev/null
+                    while [ "${'$'}i" -lt 20 ]; do
+                        mkdir -p "${'$'}d/shared_prefs" 2>>"${'$'}errf"
+                        cp -f "${'$'}BAK" "${'$'}PREFS" 2>>"${'$'}errf"
                         got=${'$'}(wc -c < "${'$'}PREFS" 2>/dev/null || echo 0)
                         if [ "${'$'}got" = "${'$'}want" ]; then
                             chown -R "${'$'}u:${'$'}u" "${'$'}d/shared_prefs" 2>/dev/null
@@ -225,9 +229,10 @@ object AutoHide {
                             return 0
                         fi
                         i=${'$'}(( i + 1 ))
-                        sleep 0.5
+                        sleep 1
                     done
-                    log "restore: prefs 写回失败（期望 ${'$'}want 字节，实得 ${'$'}got），留给 App 自还原"
+                    log "restore: prefs 写回失败（期望 ${'$'}want 字节，实得 ${'$'}got）原因：$(head -n 2 "${'$'}errf" 2>/dev/null | tr '\n' ' ')"
+                    log "restore: 留给 App 自还原（prefs 快照仍在 ${'$'}BAK）"
                     return 1
                 }
                 if [ -f "${'$'}BAK" ] && [ -d "${'$'}d" ]; then
@@ -452,6 +457,9 @@ object AutoHide {
 
     private val BACKUP_STRINGS = setOf("auto_hide_pkgs", "trigger_seq", "allow_pkgs")
 
+    /** 一次性标记：快照只搬一次，之后用户在界面上的改动优先。 */
+    private const val KEY_RESTORED = "backup_restored"
+
     private fun xmlValue(text: String, key: String): String? {
         Regex("<boolean\\s+name=\"$key\"\\s+value=\"(true|false)\"")
             .find(text)?.let { return it.groupValues[1] }
@@ -468,11 +476,15 @@ object AutoHide {
      * 正确，只要能把 /data/adb 下的快照读出来（管理器 uid 在 allowlist 里无
      * 条件放行，走 root shell 读），用 SharedPreferences 的 API 写回去就行。
      *
-     * 已经有值就跳过：守护进程可能已经写成功了，别把它改写过的用户设置冲掉。
+     * 还原一次就不再动：用户之后在界面上改成什么都算数，别拿旧快照反复盖。
      */
     private fun restoreFromBackup(c: Context) {
         val prefs = c.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        if (prefs.all.isNotEmpty()) return
+        // 判据不能用「prefs 是不是空的」：装回后主线程会先写几个默认键
+        // （tile_on / init_done / entry_hint_shown / icon_shown），prefs
+        // 立刻就不空了，真正的快照反而永远进不来（实测 10:47 只落 4 个键）。
+        // 用一次性标记：还原过一次就不再动，用户之后怎么改都算数。
+        if (prefs.getBoolean(KEY_RESTORED, false)) return
         // /data/adb 是 root 700，App 自己打不开；管理器 uid 在 allowlist 里
         // 无条件放行，走 root shell 读。
         val backup = sh("cat '$BACKUP' 2>/dev/null")?.takeIf { it.contains("<map") }
@@ -491,6 +503,7 @@ object AutoHide {
             n++
         }
         if (n == 0) return
+        ed.putBoolean(KEY_RESTORED, true)
         ed.commit()
         Log.i(TAG, "restoreFromBackup: applied $n keys from $BACKUP")
     }
