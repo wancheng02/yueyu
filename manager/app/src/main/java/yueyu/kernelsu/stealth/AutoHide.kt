@@ -198,13 +198,34 @@ object AutoHide {
                 # 写完必须回读校验：pm install 刚返回时系统还在给新 uid 铺数据目录，
                 # 这时写进去的东西会被系统自己的初始化覆盖掉（实测日志里 size= 是
                 # 空的，文件压根不在）。所以等目录稳定、写完核对字节数，不对就重试。
-                write_prefs() {
+                # pm install 只保证包注册完成，/data/data/<pkg> 是平台随后才铺的。
+                # 真机上见过它拖过 20 秒（日志里 20 次重试全是 mkdir: No such
+                # file or directory），所以不能只干等：等不到就把 App 拉起来一次，
+                # 平台建数据目录是同步的，建好立刻停掉，再由我们写回快照。
+                ensure_datadir() {
                     i=0
-                    while [ "${'$'}i" -lt 20 ]; do
-                        [ -d "${'$'}d" ] && [ -f "${'$'}BAK" ] && break
+                    while [ "${'$'}i" -lt 30 ]; do
+                        [ -d "${'$'}d" ] && return 0
                         i=${'$'}(( i + 1 ))
-                        sleep 0.5
+                        sleep 1
                     done
+                    log "restore: 数据目录 30 秒未出现，拉一次 App 让平台建"
+                    am start -a android.intent.action.VIEW -d "ksu://action" "${'$'}PKG" >/dev/null 2>&1
+                    i=0
+                    while [ "${'$'}i" -lt 30 ]; do
+                        if [ -d "${'$'}d" ]; then
+                            am force-stop "${'$'}PKG" >/dev/null 2>&1
+                            log "restore: 数据目录已由平台建好"
+                            return 0
+                        fi
+                        i=${'$'}(( i + 1 ))
+                        sleep 1
+                    done
+                    return 1
+                }
+
+                write_prefs() {
+                    ensure_datadir || { log "restore: 数据目录始终没出现，prefs 交给 App 自还原"; return 1; }
                     [ -f "${'$'}BAK" ] || { log "restore: 没有 prefs 快照"; return 1; }
                     want=${'$'}(wc -c < "${'$'}BAK" 2>/dev/null)
                     # 失败原因不能再丢：原来的 2>/dev/null 让「到底是 mkdir 还是
@@ -232,13 +253,14 @@ object AutoHide {
                         sleep 1
                     done
                     log "restore: prefs 写回失败（期望 ${'$'}want 字节，实得 ${'$'}got）原因：$(head -n 2 "${'$'}errf" 2>/dev/null | tr '\n' ' ')"
+                    log "restore: 现场：$(ls -ld "${'$'}d" 2>&1 | head -n 1)"
                     log "restore: 留给 App 自还原（prefs 快照仍在 ${'$'}BAK）"
                     return 1
                 }
-                if [ -f "${'$'}BAK" ] && [ -d "${'$'}d" ]; then
+                if [ -f "${'$'}BAK" ]; then
                     write_prefs
                 else
-                    log "restore: 无快照或无数据目录，prefs 交给 App 自还原"
+                    log "restore: 无快照，prefs 交给 App 自还原"
                 fi
 
                 # 桌面图标：以 icon_shown 为准，和 StealthStore.enforceIconState 一致。
