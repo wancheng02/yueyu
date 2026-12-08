@@ -165,8 +165,15 @@ object GhostTrigger {
             ALLOWFILE=/data/adb/yueyu/allow.list
 
             if [ -s "${'$'}{ALLOWFILE}" ]; then
-                CUR=${'$'}(dumpsys activity activities 2>/dev/null |
-                    sed -n 's/.*topResumedActivity=.* u[0-9]* \([^\/]*\)\/.*/\1/p' | head -n 1)
+                # 前台判定与守护脚本同源：先看焦点窗口，再回落 activity 栈。
+                # MIUI 上 topResumedActivity 滞后，刚切走应用还会报上一个包名，
+                # 只看它会把用户刚进白名单应用的按键判成"不在白名单里"。
+                CUR=${'$'}(dumpsys window 2>/dev/null |
+                    sed -n 's/.*mCurrentFocus=.* u[0-9]* \([^\/{}]*\)\/.*/\1/p' | head -n 1)
+                if [ -z "${'$'}{CUR}" ]; then
+                    CUR=${'$'}(dumpsys activity activities 2>/dev/null |
+                        sed -n 's/.*topResumedActivity=.* u[0-9]* \([^\/]*\)\/.*/\1/p' | head -n 1)
+                fi
                 if [ -n "${'$'}{CUR}" ]; then
                     OK=0
                     for p in ${'$'}(tr ',' ' ' < "${'$'}{ALLOWFILE}"); do
@@ -178,7 +185,20 @@ object GhostTrigger {
                 fi
             fi
 
-            am start -n "${'$'}{PKG}/.ui.MainActivity" >/dev/null 2>&1
+            # 管理器的主界面没有 LAUNCHER 过滤器（桌面入口是一个默认禁用的
+            # activity-alias），显式组件启动在部分版本上会报 Error type 3。
+            # ksu:// 这个 scheme 是清单里确实声明的，先走它；万一被系统拦下，
+            # 再退到显式组件，两条都不通时至少留一行日志，别让按键变成哑巴。
+            am start -a android.intent.action.VIEW -d "ksu://action" "${'$'}{PKG}" >/dev/null 2>&1
+            sleep 1
+            CUR=${'$'}(dumpsys window 2>/dev/null |
+                sed -n 's/.*mCurrentFocus=.* u[0-9]* \([^\/{}]*\)\/.*/\1/p' | head -n 1)
+            if [ "${'$'}{CUR}" != "${'$'}{PKG}" ]; then
+                am start -n "${'$'}{PKG}/.ui.MainActivity" >/dev/null 2>&1
+                printf '[%s] launch: ksu:// 未生效（前台=%s），改用显式组件\n' \
+                    "${'$'}(date '+%m-%d %H:%M:%S')" "${'$'}{CUR}" \
+                    >> /data/adb/yueyu/work/trigger.log 2>/dev/null
+            fi
         """.trimIndent()
         return tpl.replace("__PKG__", pkg)
     }
