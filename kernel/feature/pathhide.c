@@ -26,6 +26,8 @@
 #include <linux/types.h>
 #include <linux/uaccess.h>
 #include <linux/version.h>
+#include <linux/rcupdate.h>
+#include <linux/sched.h>
 
 #include "arch.h"
 #include "klog.h" // IWYU pragma: keep
@@ -193,17 +195,148 @@ static bool path_hide_match(const char *raw)
     return *p == '\0' || *p == '/';
 }
 
+/* ---- path resolution ---------------------------------------------------- */
+
+static struct path ksu_adb_path;
+static bool ksu_adb_path_ready;
+
+static bool ksu_resolve_adb(void)
+{
+    struct path p;
+
+    if (ksu_adb_path_ready)
+        return true;
+    if (kern_path("/data/adb", LOOKUP_FOLLOW, &p))
+        return false;
+    ksu_adb_path = p;
+    ksu_adb_path_ready = true;
+    return true;
+}
+
+/* Equal to, or below, the cached /data/adb dentry.
+ * dentry comparison (not string prefix) is what makes /proc/1/root/data/adb
+ * and symlinked aliases collapse onto the same answer. */
+static bool dentry_within_adb(const struct dentry *dentry)
+{
+    const struct dentry *d;
+    int depth;
+
+    if (!dentry || !ksu_adb_path_ready)
+        return false;
+    d = dentry;
+    for (depth = 0; depth < 64 && d; depth++) {
+        if (d == ksu_adb_path.dentry)
+            return true;
+        if (d == d->d_parent)
+            break;
+        d = d->d_parent;
+    }
+    return false;
+}
+
+static bool task_exe_within_adb(struct task_struct *task)
+{
+    struct mm_struct *mm = task->mm;
+    struct file *exe;
+    bool ret = false;
+
+    if (!mm)
+        return false;
+    task_lock(task);
+    exe = mm->exe_file;
+    if (exe)
+        ret = dentry_within_adb(exe->f_path.dentry);
+    task_unlock(task);
+    return ret;
+}
+
+static bool dirfd_within_adb(int fd)
+{
+    struct fd f;
+    bool ret = false;
+
+    f = fdget(fd);
+    if (f.file)
+        ret = dentry_within_adb(f.file->f_path.dentry);
+    fdput(f);
+    return ret;
+}
+
+static bool kern_path_within_adb(const char *name)
+{
+    struct path p;
+    bool ret;
+
+    if (kern_path(name, LOOKUP_FOLLOW, &p))
+        return false;
+    ret = dentry_within_adb(p.dentry);
+    path_put(&p);
+    return ret;
+}
+
 /* ---- caller filtering --------------------------------------------------- */
+
+/*
+ * Who is allowed to see /data/adb?
+ *
+ * The old rule was `uid < 10000`, which let *every* root process through:
+ * root is uid 0, so any checker that was granted root (MT Manager, a root
+ * shell, a detector) could simply list the directory. Identity, not uid:
+ *
+ *   1. the kernel itself and our own daemons (pid 1/2, ksud, ksuinit)
+ *   2. programs whose own image lives under /data/adb (our scripts, ksud)
+ *   3. the manager app itself
+ *   4. anything the manager spawned (root shells, patchers): walk the
+ *      ancestor chain and accept a manager-owned ancestor
+ */
+static bool task_uid_is_manager(const struct task_struct *task)
+{
+    const struct cred *cred;
+    bool ret;
+
+    rcu_read_lock();
+    cred = __task_cred(task);
+    ret = cred && is_uid_manager(cred->uid.val);
+    rcu_read_unlock();
+    return ret;
+}
+
+static bool has_manager_ancestor(void)
+{
+    struct task_struct *p = current;
+    bool found = false;
+    int depth;
+
+    rcu_read_lock();
+    for (depth = 0; depth < 12; depth++) {
+        struct task_struct *parent = rcu_dereference(p->real_parent);
+
+        if (!parent || parent == p)
+            break;
+        if (task_uid_is_manager(parent)) {
+            found = true;
+            break;
+        }
+        p = parent;
+    }
+    rcu_read_unlock();
+    return found;
+}
 
 static bool caller_keeps_view(void)
 {
-    uid_t uid = current_uid().val;
-
-    if (uid < KSU_PATH_HIDE_APP_UID)
+    if (current->pid == 1 || current->pid == 2)
         return true;
-    if (is_uid_manager(uid))
+    if (!strcmp(current->comm, "ksud") || !strcmp(current->comm, "ksuinit") ||
+        !strcmp(current->comm, "kernelsud"))
         return true;
-    return __ksu_is_allow_uid_for_current(uid);
+    if (task_exe_within_adb(current))
+        return true;
+    if (task_uid_is_manager(current))
+        return true;
+    if (has_manager_ancestor())
+        return true;
+    return false;
 }
 
 static unsigned long reg_parm(const struct pt_regs *regs, int parm)
@@ -235,7 +368,19 @@ static bool user_path_is_hidden(const struct pt_regs *regs, int parm)
     if (n < 0)
         return false;
 
-    return path_hide_match(path);
+    if (path_hide_match(path))
+        return true;
+
+    /* Cheap string match misses two real bypasses:
+     *   /proc/1/root/data/adb            (different prefix, same inode)
+     *   openat(dirfd_of_/data, "adb/ksud")  (relative path)
+     * Resolve those instead of trusting the text. */
+    if (path[0] == '/') {
+        if (!strstr(path, "/root/"))
+            return false;
+        return kern_path_within_adb(path);
+    }
+    return dirfd_within_adb((int)PT_REGS_SYSCALL_PARM1(regs));
 }
 
 /* Debug: log the first PATH_HIDE_DEBUG_BUDGET matches so we can tell
@@ -255,7 +400,7 @@ bool ksu_path_hide_block(const struct pt_regs *regs, int parm)
     keep = caller_keeps_view();
     /* Only app-range callers are interesting: boot-time root traffic ate the
      * whole budget in the previous build. */
-    if (current_uid().val >= KSU_PATH_HIDE_APP_UID &&
+    if ((!keep || current_uid().val >= KSU_PATH_HIDE_APP_UID) &&
         atomic_read(&path_hide_debug_hits) < PATH_HIDE_DEBUG_BUDGET) {
         atomic_inc(&path_hide_debug_hits);
         pr_info("path_hide: hit uid=%d keep=%d pid=%d parm=%d comm=%s\n",
@@ -376,6 +521,7 @@ void __init ksu_path_hide_init(void)
         pr_err("Failed to register path_hide feature handler\n");
 
     ksu_resolve_data();
+    ksu_resolve_adb();
     path_hide_install_global();
     pr_info("path_hide: init, enabled=%d data_dir=%d\n", ksu_path_hide_enabled, ksu_data_path_ready);
 }
@@ -386,6 +532,10 @@ void __exit ksu_path_hide_exit(void)
     if (ksu_data_path_ready) {
         path_put(&ksu_data_path);
         ksu_data_path_ready = false;
+    }
+    if (ksu_adb_path_ready) {
+        path_put(&ksu_adb_path);
+        ksu_adb_path_ready = false;
     }
     ksu_unregister_feature_handler(KSU_FEATURE_PATH_HIDE);
 }
