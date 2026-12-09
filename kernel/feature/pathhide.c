@@ -50,6 +50,8 @@ static int path_hide_feature_get(u64 *value)
     return 0;
 }
 
+static void path_hide_load_forced(void);
+
 static int path_hide_feature_set(u64 value)
 {
     bool enable = value != 0;
