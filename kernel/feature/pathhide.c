@@ -63,6 +63,98 @@ static const struct ksu_feature_handler path_hide_handler = {
     .set_handler = path_hide_feature_set,
 };
 
+
+/* ---- global layer -------------------------------------------------------
+ * The dispatcher above only runs for tasks KSU marked (root/shell/zygote/
+ * allowlisted), so plain apps never reached it. These wrappers replace the
+ * syscall table entries themselves, which every task goes through.
+ */
+static sys_call_ptr_t path_hide_orig_newfstatat;
+static sys_call_ptr_t path_hide_orig_faccessat;
+static sys_call_ptr_t path_hide_orig_openat;
+static sys_call_ptr_t path_hide_orig_statx;
+static sys_call_ptr_t path_hide_orig_statfs;
+static sys_call_ptr_t path_hide_orig_getdents64;
+#ifdef __NR_faccessat2
+static sys_call_ptr_t path_hide_orig_faccessat2;
+#endif
+
+long __nocfi path_hide_sys_newfstatat(const struct pt_regs *regs)
+{
+    if (ksu_path_hide_block(regs, 2))
+        return -ENOENT;
+    return path_hide_orig_newfstatat(regs);
+}
+
+long __nocfi path_hide_sys_faccessat(const struct pt_regs *regs)
+{
+    if (ksu_path_hide_block(regs, 2))
+        return -ENOENT;
+    return path_hide_orig_faccessat(regs);
+}
+
+#ifdef __NR_faccessat2
+long __nocfi path_hide_sys_faccessat2(const struct pt_regs *regs)
+{
+    if (ksu_path_hide_block(regs, 2))
+        return -ENOENT;
+    return path_hide_orig_faccessat2(regs);
+}
+#endif
+
+long __nocfi path_hide_sys_openat(const struct pt_regs *regs)
+{
+    if (ksu_path_hide_block(regs, 2))
+        return -ENOENT;
+    return path_hide_orig_openat(regs);
+}
+
+long __nocfi path_hide_sys_statx(const struct pt_regs *regs)
+{
+    if (ksu_path_hide_block(regs, 2))
+        return -ENOENT;
+    return path_hide_orig_statx(regs);
+}
+
+long __nocfi path_hide_sys_statfs(const struct pt_regs *regs)
+{
+    if (ksu_path_hide_block(regs, 1))
+        return -ENOENT;
+    return path_hide_orig_statfs(regs);
+}
+
+long __nocfi path_hide_sys_getdents64(const struct pt_regs *regs)
+{
+    return ksu_path_hide_getdents64(__NR_getdents64, (struct pt_regs *)regs);
+}
+
+static void path_hide_install_global(void)
+{
+    ksu_syscall_table_hook(__NR_newfstatat, path_hide_sys_newfstatat, &path_hide_orig_newfstatat);
+    ksu_syscall_table_hook(__NR_faccessat, path_hide_sys_faccessat, &path_hide_orig_faccessat);
+#ifdef __NR_faccessat2
+    ksu_syscall_table_hook(__NR_faccessat2, path_hide_sys_faccessat2, &path_hide_orig_faccessat2);
+#endif
+    ksu_syscall_table_hook(__NR_openat, path_hide_sys_openat, &path_hide_orig_openat);
+    ksu_syscall_table_hook(__NR_statx, path_hide_sys_statx, &path_hide_orig_statx);
+    ksu_syscall_table_hook(__NR_statfs, path_hide_sys_statfs, &path_hide_orig_statfs);
+    ksu_syscall_table_hook(__NR_getdents64, path_hide_sys_getdents64, &path_hide_orig_getdents64);
+    pr_info("path_hide: global syscall table layer installed\n");
+}
+
+static void path_hide_remove_global(void)
+{
+    ksu_syscall_table_unhook(__NR_newfstatat);
+    ksu_syscall_table_unhook(__NR_faccessat);
+#ifdef __NR_faccessat2
+    ksu_syscall_table_unhook(__NR_faccessat2);
+#endif
+    ksu_syscall_table_unhook(__NR_openat);
+    ksu_syscall_table_unhook(__NR_statx);
+    ksu_syscall_table_unhook(__NR_statfs);
+    ksu_syscall_table_unhook(__NR_getdents64);
+}
+
 /* ---- path matching ------------------------------------------------------ */
 
 /*
@@ -278,11 +370,13 @@ void __init ksu_path_hide_init(void)
         pr_err("Failed to register path_hide feature handler\n");
 
     ksu_resolve_data();
+    path_hide_install_global();
     pr_info("path_hide: init, enabled=%d data_dir=%d\n", ksu_path_hide_enabled, ksu_data_path_ready);
 }
 
 void __exit ksu_path_hide_exit(void)
 {
+    path_hide_remove_global();
     if (ksu_data_path_ready) {
         path_put(&ksu_data_path);
         ksu_data_path_ready = false;
