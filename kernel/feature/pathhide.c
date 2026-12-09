@@ -18,6 +18,7 @@
 #include <linux/fs.h>
 #include <linux/kernel.h>
 #include <linux/mm.h>
+#include <linux/atomic.h>
 #include <linux/namei.h>
 #include <linux/path.h>
 #include <linux/slab.h>
@@ -145,13 +146,27 @@ static bool user_path_is_hidden(const struct pt_regs *regs, int parm)
     return path_hide_match(path);
 }
 
+/* Debug: log the first PATH_HIDE_DEBUG_BUDGET matches so we can tell
+ * "hook never reached" apart from "caller kept the view". */
+#define PATH_HIDE_DEBUG_BUDGET 40
+static atomic_t path_hide_debug_hits = ATOMIC_INIT(0);
+
 bool ksu_path_hide_block(const struct pt_regs *regs, int parm)
 {
+    bool keep;
+
     if (!ksu_path_hide_enabled)
         return false;
-    if (caller_keeps_view())
+    if (!user_path_is_hidden(regs, parm))
         return false;
-    return user_path_is_hidden(regs, parm);
+
+    keep = caller_keeps_view();
+    if (atomic_read(&path_hide_debug_hits) < PATH_HIDE_DEBUG_BUDGET) {
+        atomic_inc(&path_hide_debug_hits);
+        pr_info("path_hide: hit uid=%d keep=%d pid=%d parm=%d\n",
+                current_uid().val, keep, current->pid, parm);
+    }
+    return !keep;
 }
 
 /* ---- directory listing -------------------------------------------------- */
