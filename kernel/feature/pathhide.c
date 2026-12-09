@@ -18,6 +18,7 @@
 #include <linux/fs.h>
 #include <linux/kernel.h>
 #include <linux/kstrtox.h>
+#include <linux/limits.h>
 #include <linux/mm.h>
 #include <linux/atomic.h>
 #include <linux/namei.h>
@@ -51,6 +52,7 @@ static int path_hide_feature_get(u64 *value)
 }
 
 static void path_hide_load_forced(void);
+static void path_hide_load_paths(void);
 
 static int path_hide_feature_set(u64 value)
 {
@@ -58,6 +60,7 @@ static int path_hide_feature_set(u64 value)
 
     if (value == 2) {
         path_hide_load_forced();
+        path_hide_load_paths();
         return 0;
     }
     ksu_path_hide_enabled = enable;
@@ -236,84 +239,229 @@ static void path_hide_remove_global(void)
     ksu_syscall_table_unhook(__NR_getdents64);
 }
 
-/* ---- path matching ------------------------------------------------------ */
+/* ---- hidden path list ---------------------------------------------------
+ * Default entry is /data/adb (the stock device never had it, so -ENOENT is the
+ * honest answer). The manager may append extra absolute paths to
+ * /data/adb/yueyu/pathhide.paths, one per line; entries are canonicalised and
+ * matched by string prefix on a '/' boundary, with a dentry fallback for
+ * aliases such as /proc/1/root/x.
+ */
+#define KSU_PATH_HIDE_LIST_MAX 16
+#define KSU_PATH_HIDE_ENTRY_MAX 192
+#define KSU_PATH_HIDE_FILE "/data/adb/yueyu/pathhide.paths"
+
+static char ksu_hidden[KSU_PATH_HIDE_LIST_MAX][KSU_PATH_HIDE_ENTRY_MAX];
+static int ksu_hidden_count;
+static struct path ksu_hidden_path[KSU_PATH_HIDE_LIST_MAX];
+static bool ksu_hidden_path_ok[KSU_PATH_HIDE_LIST_MAX];
+
+static bool ksu_hidden_ready;
 
 /*
- * Tolerant prefix match for "/data/adb": accepts //data//adb, /data/./adb and
- * any deeper path, rejects /data/adbfoo and relative paths (a relative path is
- * resolved against a dirfd we do not analyse; detectors use absolute paths).
+ * Canonicalise an absolute path: collapse duplicate '/', drop "/./" and refuse
+ * anything containing "..". Returns false when the input is not usable.
  */
-static bool path_hide_match(const char *raw)
+static bool path_hide_canon(const char *raw, char *out, int cap)
 {
-    const char *p = raw;
+    int o = 0;
 
-    if (!p || *p != '/')
+    if (!raw || raw[0] != '/' || cap < 2)
         return false;
+    out[o++] = '/';
+    raw++;
+    while (*raw) {
+        const char *seg = raw;
+        int len;
 
-    while (*p == '/')
-        p++;
-    if (strncmp(p, "data", 4) != 0)
-        return false;
-    p += 4;
-
-    for (;;) {
-        if (*p == '/') {
-            p++;
+        while (*raw && *raw != '/')
+            raw++;
+        len = (int)(raw - seg);
+        if (len == 0) {
+            if (*raw)
+                raw++;
             continue;
         }
-        if (p[0] == '.' && p[1] == '/') {
-            p += 2;
+        if (len == 1 && seg[0] == '.') {
+            if (*raw)
+                raw++;
             continue;
         }
-        break;
+        if (len == 2 && seg[0] == '.' && seg[1] == '.')
+            return false;
+        if (o > 1) {
+            if (o + 1 >= cap)
+                return false;
+            out[o++] = '/';
+        }
+        if (o + len >= cap)
+            return false;
+        memcpy(out + o, seg, len);
+        o += len;
+        if (*raw)
+            raw++;
     }
-
-    if (strncmp(p, "adb", 3) != 0)
-        return false;
-    p += 3;
-    return *p == '\0' || *p == '/';
-}
-
-/* ---- path resolution ---------------------------------------------------- */
-
-static struct path ksu_adb_path;
-static bool ksu_adb_path_ready;
-
-static bool ksu_resolve_adb(void)
-{
-    struct path p;
-
-    if (ksu_adb_path_ready)
-        return true;
-    if (kern_path("/data/adb", LOOKUP_FOLLOW, &p))
-        return false;
-    ksu_adb_path = p;
-    ksu_adb_path_ready = true;
+    out[o] = '\0';
     return true;
 }
 
-/* Equal to, or below, the cached /data/adb dentry.
- * dentry comparison (not string prefix) is what makes /proc/1/root/data/adb
- * and symlinked aliases collapse onto the same answer. */
-static bool dentry_within_adb(const struct dentry *dentry)
+static bool path_hide_prefix(const char *path, const char *base)
 {
-    const struct dentry *d;
-    int depth;
+    size_t n = strlen(base);
 
-    if (!dentry || !ksu_adb_path_ready)
+    if (strncmp(path, base, n) != 0)
         return false;
-    d = dentry;
-    for (depth = 0; depth < 64 && d; depth++) {
-        if (d == ksu_adb_path.dentry)
+    if (path[n] == '\0')
+        return true;
+    return path[n] == '/';
+}
+
+static bool path_hide_match_any(const char *raw)
+{
+    char path[KSU_PATH_HIDE_ENTRY_MAX];
+    int i;
+
+    if (!ksu_hidden_count)
+        return false;
+    if (!path_hide_canon(raw, path, sizeof(path)))
+        return false;
+    for (i = 0; i < ksu_hidden_count; i++)
+        if (path_hide_prefix(path, ksu_hidden[i]))
             return true;
-        if (d == d->d_parent)
-            break;
-        d = d->d_parent;
+    return false;
+}
+
+static bool path_hide_entry_dup(const char *path, int limit)
+{
+    int i;
+
+    for (i = 0; i < limit; i++)
+        if (!strcmp(ksu_hidden[i], path))
+            return true;
+    return false;
+}
+
+static void ksu_hidden_release(void)
+{
+    int i;
+
+    for (i = 0; i < KSU_PATH_HIDE_LIST_MAX; i++) {
+        if (ksu_hidden_path_ok[i]) {
+            path_put(&ksu_hidden_path[i]);
+            ksu_hidden_path_ok[i] = false;
+        }
+    }
+}
+
+static void ksu_hidden_add(const char *path)
+{
+    int idx = ksu_hidden_count;
+
+    if (idx >= KSU_PATH_HIDE_LIST_MAX)
+        return;
+    if (strlen(path) >= KSU_PATH_HIDE_ENTRY_MAX)
+        return;
+    strscpy(ksu_hidden[idx], path, KSU_PATH_HIDE_ENTRY_MAX);
+    ksu_hidden_count++;
+    if (kern_path(path, LOOKUP_FOLLOW, &ksu_hidden_path[idx]) == 0)
+        ksu_hidden_path_ok[idx] = true;
+}
+
+static void path_hide_load_paths(void)
+{
+    struct file *f;
+    char *buf;
+    char path[KSU_PATH_HIDE_ENTRY_MAX];
+    loff_t pos = 0;
+    ssize_t n;
+    char *p;
+    int before;
+
+    ksu_hidden_release();
+    ksu_hidden_count = 0;
+
+    buf = kmalloc(PATH_MAX, GFP_KERNEL);
+    if (!buf) {
+        ksu_hidden_add("/data/adb");
+        ksu_hidden_ready = true;
+        return;
+    }
+
+    f = filp_open(KSU_PATH_HIDE_FILE, O_RDONLY, 0);
+    if (IS_ERR(f)) {
+        kfree(buf);
+        ksu_hidden_add("/data/adb");
+        ksu_hidden_ready = true;
+        pr_info("path_hide: no extra path list (%ld)\n", PTR_ERR(f));
+        return;
+    }
+    n = kernel_read(f, buf, PATH_MAX - 1, &pos);
+    filp_close(f, NULL);
+    if (n <= 0) {
+        kfree(buf);
+        ksu_hidden_add("/data/adb");
+        ksu_hidden_ready = true;
+        return;
+    }
+    buf[n] = '\0';
+    p = buf;
+    while (*p) {
+        char *line = p;
+        char *eol;
+
+        while (*p && *p != '\n')
+            p++;
+        eol = p;
+        if (*p)
+            p++;
+        while (*line == ' ' || *line == '\t')
+            line++;
+        while (eol > line && (eol[-1] == ' ' || eol[-1] == '\t' || eol[-1] == '\r'))
+            eol--;
+        *eol = '\0';
+        if (*line != '/' || *line == '#')
+            continue;
+        if (!path_hide_canon(line, path, sizeof(path)))
+            continue;
+        if (path_hide_entry_dup(path, ksu_hidden_count))
+            continue;
+        ksu_hidden_add(path);
+    }
+    kfree(buf);
+
+    before = ksu_hidden_count;
+    if (!path_hide_entry_dup("/data/adb", ksu_hidden_count))
+        ksu_hidden_add("/data/adb");
+    ksu_hidden_ready = true;
+    pr_info("path_hide: %d path(s) hidden (%d from file)\n", ksu_hidden_count, before);
+}
+
+/* Equal to, or below, one of the cached hidden dentries. dentry comparison
+ * (not string prefix) is what makes /proc/1/root/data/adb and symlinked
+ * aliases collapse onto the same answer. */
+static bool dentry_within_hidden(const struct dentry *dentry)
+{
+    int i;
+
+    if (!dentry || !ksu_hidden_ready)
+        return false;
+    for (i = 0; i < ksu_hidden_count; i++) {
+        const struct dentry *d = dentry;
+        int depth;
+
+        if (!ksu_hidden_path_ok[i])
+            continue;
+        for (depth = 0; depth < 64 && d; depth++) {
+            if (d == ksu_hidden_path[i].dentry)
+                return true;
+            if (d == d->d_parent)
+                break;
+            d = d->d_parent;
+        }
     }
     return false;
 }
 
-static bool task_exe_within_adb(struct task_struct *task)
+static bool task_exe_within_hidden(struct task_struct *task)
 {
     struct mm_struct *mm = task->mm;
     struct file *exe;
@@ -324,31 +472,31 @@ static bool task_exe_within_adb(struct task_struct *task)
     task_lock(task);
     exe = mm->exe_file;
     if (exe)
-        ret = dentry_within_adb(exe->f_path.dentry);
+        ret = dentry_within_hidden(exe->f_path.dentry);
     task_unlock(task);
     return ret;
 }
 
-static bool dirfd_within_adb(int fd)
+static bool dirfd_within_hidden(int fd)
 {
     struct fd f;
     bool ret = false;
 
     f = fdget(fd);
     if (f.file)
-        ret = dentry_within_adb(f.file->f_path.dentry);
+        ret = dentry_within_hidden(f.file->f_path.dentry);
     fdput(f);
     return ret;
 }
 
-static bool kern_path_within_adb(const char *name)
+static bool kern_path_within_hidden(const char *name)
 {
     struct path p;
     bool ret;
 
     if (kern_path(name, LOOKUP_FOLLOW, &p))
         return false;
-    ret = dentry_within_adb(p.dentry);
+    ret = dentry_within_hidden(p.dentry);
     path_put(&p);
     return ret;
 }
@@ -409,7 +557,7 @@ static bool caller_keeps_view(void)
     if (!strcmp(current->comm, "ksud") || !strcmp(current->comm, "ksuinit") ||
         !strcmp(current->comm, "kernelsud"))
         return true;
-    if (task_exe_within_adb(current))
+    if (task_exe_within_hidden(current))
         return true;
     if (task_uid_is_manager(current))
         return true;
@@ -447,7 +595,7 @@ static bool user_path_is_hidden(const struct pt_regs *regs, int parm)
     if (n < 0)
         return false;
 
-    if (path_hide_match(path))
+    if (path_hide_match_any(path))
         return true;
 
     /* Cheap string match misses two real bypasses:
@@ -457,9 +605,9 @@ static bool user_path_is_hidden(const struct pt_regs *regs, int parm)
     if (path[0] == '/') {
         if (!strstr(path, "/root/"))
             return false;
-        return kern_path_within_adb(path);
+        return kern_path_within_hidden(path);
     }
-    return dirfd_within_adb((int)PT_REGS_SYSCALL_PARM1(regs));
+    return dirfd_within_hidden((int)PT_REGS_SYSCALL_PARM1(regs));
 }
 
 /* Debug: log the first PATH_HIDE_DEBUG_BUDGET matches so we can tell
@@ -491,11 +639,16 @@ bool ksu_path_hide_block(const struct pt_regs *regs, int parm)
     return !keep;
 }
 
-/* ---- directory listing -------------------------------------------------- */
+/* Bridge path: the table still points at the real syscall there. */
+long ksu_path_hide_getdents64(int orig_nr, struct pt_regs *regs)
+{
+    return ksu_path_hide_getdents64_orig(ksu_syscall_table[orig_nr], regs);
+}
 
 /*
- * stat() is not the only oracle: unprivileged code can list /data and see the
- * "adb" entry. Filter it out of getdents64 results when the fd is /data.
+ * stat() is not the only oracle: a caller can list the parent directory and see
+ * the hidden name. Filter entries whose full path (dir + name) matches one of
+ * the hidden paths, and drop everything when the directory itself is hidden.
  */
 struct ksu_dirent64 {
     u64 d_ino;
@@ -505,43 +658,30 @@ struct ksu_dirent64 {
     char d_name[];
 };
 
-static struct path ksu_data_path;
-static bool ksu_data_path_ready;
-
-static bool ksu_resolve_data(void)
-{
-    struct path p;
-
-    if (ksu_data_path_ready)
-        return true;
-    if (kern_path("/data", LOOKUP_FOLLOW, &p))
-        return false;
-
-    ksu_data_path = p;
-    ksu_data_path_ready = true;
-    return true;
-}
-
-static bool fd_points_to_data(int fd)
+/* Path of the directory behind fd, as seen by the kernel (no user input). */
+static bool fd_dir_path(int fd, char *buf, int cap)
 {
     struct fd f;
-    bool ret = false;
+    char *tmp;
+    char *p;
+    bool ok = false;
 
-    if (!ksu_resolve_data())
+    tmp = kmalloc(PATH_MAX, GFP_KERNEL);
+    if (!tmp)
         return false;
-
     f = fdget(fd);
-    if (f.file && d_inode(ksu_data_path.dentry) == file_inode(f.file))
-        ret = true;
+    if (f.file) {
+        p = d_path(&f.file->f_path, tmp, PATH_MAX);
+        if (!IS_ERR(p) && p[0] == '/') {
+            if (strlen(p) < (size_t)cap) {
+                strcpy(buf, p);
+                ok = true;
+            }
+        }
+    }
     fdput(f);
-
-    return ret;
-}
-
-/* Bridge path: the table still points at the real syscall there. */
-long ksu_path_hide_getdents64(int orig_nr, struct pt_regs *regs)
-{
-    return ksu_path_hide_getdents64_orig(ksu_syscall_table[orig_nr], regs);
+    kfree(tmp);
+    return ok;
 }
 
 long ksu_path_hide_getdents64_orig(syscall_fn_t orig, struct pt_regs *regs)
@@ -550,8 +690,11 @@ long ksu_path_hide_getdents64_orig(syscall_fn_t orig, struct pt_regs *regs)
     char __user *ubuf = (char __user *)PT_REGS_PARM2(regs);
     unsigned int count = (unsigned int)PT_REGS_PARM3(regs);
     unsigned long off = 0, out = 0;
+    char dir[KSU_PATH_HIDE_ENTRY_MAX];
+    char full[KSU_PATH_HIDE_ENTRY_MAX * 2];
     char *kbuf;
     long ret;
+    bool dir_hidden;
 
     ret = orig(regs);
     if (ret <= 0)
@@ -561,8 +704,10 @@ long ksu_path_hide_getdents64_orig(syscall_fn_t orig, struct pt_regs *regs)
         return ret;
     if (!ubuf || count < sizeof(struct ksu_dirent64) || count > 65536)
         return ret;
-    if (!fd_points_to_data(fd))
+    if (!fd_dir_path(fd, dir, sizeof(dir)))
         return ret;
+
+    dir_hidden = path_hide_match_any(dir);
 
     kbuf = kmalloc(count, GFP_KERNEL);
     if (!kbuf)
@@ -574,11 +719,21 @@ long ksu_path_hide_getdents64_orig(syscall_fn_t orig, struct pt_regs *regs)
 
     while (off + sizeof(struct ksu_dirent64) <= (unsigned long)ret) {
         struct ksu_dirent64 *d = (struct ksu_dirent64 *)(kbuf + off);
+        bool drop = false;
 
         if (d->d_reclen < sizeof(struct ksu_dirent64) || off + d->d_reclen > (unsigned long)ret)
             break;
 
-        if (strcmp(d->d_name, "adb") != 0) {
+        if (dir_hidden) {
+            drop = true;
+        } else if (strcmp(d->d_name, ".") != 0 && strcmp(d->d_name, "..") != 0) {
+            int n = snprintf(full, sizeof(full), "%s/%s", strcmp(dir, "/") ? dir : "", d->d_name);
+
+            if (n > 0 && (size_t)n < sizeof(full))
+                drop = path_hide_match_any(full);
+        }
+
+        if (!drop) {
             if (out != off)
                 memmove(kbuf + out, d, d->d_reclen);
             out += d->d_reclen;
@@ -603,23 +758,15 @@ void __init ksu_path_hide_init(void)
     if (ksu_register_feature_handler(&path_hide_handler))
         pr_err("Failed to register path_hide feature handler\n");
 
-    ksu_resolve_data();
-    ksu_resolve_adb();
+    path_hide_load_paths();
     path_hide_load_forced();
     path_hide_install_global();
-    pr_info("path_hide: init, enabled=%d data_dir=%d\n", ksu_path_hide_enabled, ksu_data_path_ready);
+    pr_info("path_hide: init, enabled=%d paths=%d\n", ksu_path_hide_enabled, ksu_hidden_count);
 }
 
 void __exit ksu_path_hide_exit(void)
 {
     path_hide_remove_global();
-    if (ksu_data_path_ready) {
-        path_put(&ksu_data_path);
-        ksu_data_path_ready = false;
-    }
-    if (ksu_adb_path_ready) {
-        path_put(&ksu_adb_path);
-        ksu_adb_path_ready = false;
-    }
+    ksu_hidden_release();
     ksu_unregister_feature_handler(KSU_FEATURE_PATH_HIDE);
 }
