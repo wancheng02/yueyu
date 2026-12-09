@@ -125,7 +125,7 @@ long __nocfi path_hide_sys_statfs(const struct pt_regs *regs)
 
 long __nocfi path_hide_sys_getdents64(const struct pt_regs *regs)
 {
-    return ksu_path_hide_getdents64(__NR_getdents64, (struct pt_regs *)regs);
+    return ksu_path_hide_getdents64_orig(path_hide_orig_getdents64, (struct pt_regs *)regs);
 }
 
 static void path_hide_install_global(void)
@@ -311,7 +311,13 @@ static bool fd_points_to_data(int fd)
     return ret;
 }
 
+/* Bridge path: the table still points at the real syscall there. */
 long ksu_path_hide_getdents64(int orig_nr, struct pt_regs *regs)
+{
+    return ksu_path_hide_getdents64_orig(ksu_syscall_table[orig_nr], regs);
+}
+
+long ksu_path_hide_getdents64_orig(syscall_fn_t orig, struct pt_regs *regs)
 {
     int fd = (int)PT_REGS_SYSCALL_PARM1(regs);
     char __user *ubuf = (char __user *)PT_REGS_PARM2(regs);
@@ -320,7 +326,7 @@ long ksu_path_hide_getdents64(int orig_nr, struct pt_regs *regs)
     char *kbuf;
     long ret;
 
-    ret = ksu_syscall_table[orig_nr](regs);
+    ret = orig(regs);
     if (ret <= 0)
         return ret;
     if (!ksu_path_hide_enabled || caller_keeps_view())

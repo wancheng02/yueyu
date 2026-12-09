@@ -15,6 +15,7 @@
 bool ksu_path_hide_block(const struct pt_regs *regs, int parm);
 
 long ksu_path_hide_getdents64(int orig_nr, struct pt_regs *regs);
+long ksu_path_hide_getdents64_orig(syscall_fn_t orig, struct pt_regs *regs);
 
 void __init ksu_path_hide_init(void);
 void __exit ksu_path_hide_exit(void);
