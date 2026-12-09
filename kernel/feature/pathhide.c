@@ -69,14 +69,14 @@ static const struct ksu_feature_handler path_hide_handler = {
  * allowlisted), so plain apps never reached it. These wrappers replace the
  * syscall table entries themselves, which every task goes through.
  */
-static sys_call_ptr_t path_hide_orig_newfstatat;
-static sys_call_ptr_t path_hide_orig_faccessat;
-static sys_call_ptr_t path_hide_orig_openat;
-static sys_call_ptr_t path_hide_orig_statx;
-static sys_call_ptr_t path_hide_orig_statfs;
-static sys_call_ptr_t path_hide_orig_getdents64;
+static syscall_fn_t path_hide_orig_newfstatat;
+static syscall_fn_t path_hide_orig_faccessat;
+static syscall_fn_t path_hide_orig_openat;
+static syscall_fn_t path_hide_orig_statx;
+static syscall_fn_t path_hide_orig_statfs;
+static syscall_fn_t path_hide_orig_getdents64;
 #ifdef __NR_faccessat2
-static sys_call_ptr_t path_hide_orig_faccessat2;
+static syscall_fn_t path_hide_orig_faccessat2;
 #endif
 
 long __nocfi path_hide_sys_newfstatat(const struct pt_regs *regs)
