@@ -27,6 +27,7 @@
 #include "feature/selinux_hide.h"
 #include "feature/module_blacklist.h"
 #include "feature/shell_su_adb_only.h"
+#include "feature/pathhide.h"
 #include "feature/stealth.h"
 #include "infra/symbol_resolver.h"
 
@@ -149,6 +150,7 @@ int __init kernelsu_init(void)
     ksu_lsm_hook_init();
     ksu_selinux_hide_init();
     ksu_shell_su_adb_only_init();
+    ksu_path_hide_init();
 
     ksu_supercalls_init();
     ksu_app_profile_init();
@@ -210,6 +212,7 @@ void __exit kernelsu_exit(void)
 {
     // Phase 1: Stop all hooks first to prevent new callbacks
     ksu_syscall_hook_manager_exit();
+    ksu_path_hide_exit();
 
     ksu_supercalls_exit();
 

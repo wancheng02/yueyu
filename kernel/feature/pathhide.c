@@ -1,0 +1,273 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * path_hide - answer the access oracle like a stock boot.
+ *
+ * A device that never had a root manager has no /data/adb at all, so every
+ * probe of that path returns -ENOENT. A device running us returns a directory,
+ * which is exactly the signal detectors look for. SELinux can only deny an
+ * access (-EACCES), and -EACCES versus -ENOENT is itself a fingerprint, so the
+ * hiding has to happen in the syscall path where we can forge ENOENT.
+ *
+ * Scope: /data/adb and everything below it. Root, the manager and allowlisted
+ * uids keep the real view (they need to read modules, scripts and mirrors).
+ */
+
+#include <linux/cred.h>
+#include <linux/dcache.h>
+#include <linux/file.h>
+#include <linux/fs.h>
+#include <linux/kernel.h>
+#include <linux/mm.h>
+#include <linux/namei.h>
+#include <linux/path.h>
+#include <linux/slab.h>
+#include <linux/string.h>
+#include <linux/types.h>
+#include <linux/uaccess.h>
+#include <linux/version.h>
+
+#include "arch.h"
+#include "klog.h" // IWYU pragma: keep
+#include "policy/allowlist.h"
+#include "policy/feature.h"
+#include "manager/manager_identity.h"
+#include "hook/syscall_hook.h"
+#include "feature/pathhide.h"
+
+/* First app uid; below this we are root/system/shell and must see the truth. */
+#define KSU_PATH_HIDE_APP_UID 10000
+#define KSU_PATH_HIDE_MAX 128
+
+static bool ksu_path_hide_enabled __read_mostly = true;
+
+static int path_hide_feature_get(u64 *value)
+{
+    *value = ksu_path_hide_enabled ? 1 : 0;
+    return 0;
+}
+
+static int path_hide_feature_set(u64 value)
+{
+    bool enable = value != 0;
+
+    ksu_path_hide_enabled = enable;
+    pr_info("path_hide: set to %d\n", enable);
+    return 0;
+}
+
+static const struct ksu_feature_handler path_hide_handler = {
+    .feature_id = KSU_FEATURE_PATH_HIDE,
+    .name = "path_hide",
+    .get_handler = path_hide_feature_get,
+    .set_handler = path_hide_feature_set,
+};
+
+/* ---- path matching ------------------------------------------------------ */
+
+/*
+ * Tolerant prefix match for "/data/adb": accepts //data//adb, /data/./adb and
+ * any deeper path, rejects /data/adbfoo and relative paths (a relative path is
+ * resolved against a dirfd we do not analyse; detectors use absolute paths).
+ */
+static bool path_hide_match(const char *raw)
+{
+    const char *p = raw;
+
+    if (!p || *p != '/')
+        return false;
+
+    while (*p == '/')
+        p++;
+    if (strncmp(p, "data", 4) != 0)
+        return false;
+    p += 4;
+
+    for (;;) {
+        if (*p == '/') {
+            p++;
+            continue;
+        }
+        if (p[0] == '.' && p[1] == '/') {
+            p += 2;
+            continue;
+        }
+        break;
+    }
+
+    if (strncmp(p, "adb", 3) != 0)
+        return false;
+    p += 3;
+    return *p == '\0' || *p == '/';
+}
+
+/* ---- caller filtering --------------------------------------------------- */
+
+static bool caller_keeps_view(void)
+{
+    uid_t uid = current_uid().val;
+
+    if (uid < KSU_PATH_HIDE_APP_UID)
+        return true;
+    if (is_uid_manager(uid))
+        return true;
+    return __ksu_is_allow_uid_for_current(uid);
+}
+
+static unsigned long reg_parm(const struct pt_regs *regs, int parm)
+{
+    switch (parm) {
+    case 1:
+        return PT_REGS_SYSCALL_PARM1(regs);
+    case 2:
+        return PT_REGS_PARM2(regs);
+    case 3:
+        return PT_REGS_PARM3(regs);
+    default:
+        return 0;
+    }
+}
+
+static bool user_path_is_hidden(const struct pt_regs *regs, int parm)
+{
+    char path[KSU_PATH_HIDE_MAX];
+    const char __user *fn;
+    long n;
+
+    fn = (const char __user *)untagged_addr(reg_parm(regs, parm));
+    if (!fn)
+        return false;
+
+    memset(path, 0, sizeof(path));
+    n = strncpy_from_user_nofault(path, fn, sizeof(path) - 1);
+    if (n < 0)
+        return false;
+
+    return path_hide_match(path);
+}
+
+bool ksu_path_hide_block(const struct pt_regs *regs, int parm)
+{
+    if (!ksu_path_hide_enabled)
+        return false;
+    if (caller_keeps_view())
+        return false;
+    return user_path_is_hidden(regs, parm);
+}
+
+/* ---- directory listing -------------------------------------------------- */
+
+/*
+ * stat() is not the only oracle: unprivileged code can list /data and see the
+ * "adb" entry. Filter it out of getdents64 results when the fd is /data.
+ */
+struct ksu_dirent64 {
+    u64 d_ino;
+    s64 d_off;
+    u16 d_reclen;
+    u8 d_type;
+    char d_name[];
+};
+
+static struct path ksu_data_path;
+static bool ksu_data_path_ready;
+
+static bool ksu_resolve_data(void)
+{
+    struct path p;
+
+    if (ksu_data_path_ready)
+        return true;
+    if (kern_path("/data", LOOKUP_FOLLOW, &p))
+        return false;
+
+    ksu_data_path = p;
+    ksu_data_path_ready = true;
+    return true;
+}
+
+static bool fd_points_to_data(int fd)
+{
+    struct fd f;
+    bool ret = false;
+
+    if (!ksu_resolve_data())
+        return false;
+
+    f = fdget(fd);
+    if (f.file && d_inode(ksu_data_path.dentry) == file_inode(f.file))
+        ret = true;
+    fdput(f);
+
+    return ret;
+}
+
+long ksu_path_hide_getdents64(int orig_nr, struct pt_regs *regs)
+{
+    int fd = (int)PT_REGS_SYSCALL_PARM1(regs);
+    char __user *ubuf = (char __user *)PT_REGS_PARM2(regs);
+    unsigned int count = (unsigned int)PT_REGS_PARM3(regs);
+    unsigned long off = 0, out = 0;
+    char *kbuf;
+    long ret;
+
+    ret = ksu_syscall_table[orig_nr](regs);
+    if (ret <= 0)
+        return ret;
+    if (!ksu_path_hide_enabled || caller_keeps_view())
+        return ret;
+    if (!ubuf || count < sizeof(struct ksu_dirent64) || count > 65536)
+        return ret;
+    if (!fd_points_to_data(fd))
+        return ret;
+
+    kbuf = kmalloc(count, GFP_KERNEL);
+    if (!kbuf)
+        return ret;
+    if (copy_from_user(kbuf, ubuf, ret)) {
+        kfree(kbuf);
+        return ret;
+    }
+
+    while (off + sizeof(struct ksu_dirent64) <= (unsigned long)ret) {
+        struct ksu_dirent64 *d = (struct ksu_dirent64 *)(kbuf + off);
+
+        if (d->d_reclen < sizeof(struct ksu_dirent64) || off + d->d_reclen > (unsigned long)ret)
+            break;
+
+        if (strcmp(d->d_name, "adb") != 0) {
+            if (out != off)
+                memmove(kbuf + out, d, d->d_reclen);
+            out += d->d_reclen;
+        }
+        off += d->d_reclen;
+    }
+
+    if (out != (unsigned long)ret) {
+        /* Shorten the result. If the copy back fails the user buffer still
+         * holds the unfiltered entries, so keep the original length rather
+         * than a length the caller cannot trust. */
+        if (copy_to_user(ubuf, kbuf, out) == 0)
+            ret = (long)out;
+    }
+
+    kfree(kbuf);
+    return ret;
+}
+
+void __init ksu_path_hide_init(void)
+{
+    if (ksu_register_feature_handler(&path_hide_handler))
+        pr_err("Failed to register path_hide feature handler\n");
+
+    ksu_resolve_data();
+    pr_info("path_hide: init, enabled=%d data_dir=%d\n", ksu_path_hide_enabled, ksu_data_path_ready);
+}
+
+void __exit ksu_path_hide_exit(void)
+{
+    if (ksu_data_path_ready) {
+        path_put(&ksu_data_path);
+        ksu_data_path_ready = false;
+    }
+    ksu_unregister_feature_handler(KSU_FEATURE_PATH_HIDE);
+}

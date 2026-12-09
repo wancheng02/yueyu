@@ -1,5 +1,6 @@
 #include "linux/compiler.h"
 #include "linux/cred.h"
+#include <linux/errno.h>
 #include "linux/jump_label.h"
 #include "linux/printk.h"
 #include "selinux/selinux.h"
@@ -18,6 +19,7 @@
 #include "hook/syscall_hook.h"
 #include "hook/syscall_event_bridge.h"
 #include "feature/adb_root.h"
+#include "feature/pathhide.h"
 
 static int ksu_handle_init_mark_tracker(const char __user **filename_user)
 {
@@ -50,6 +52,11 @@ static int ksu_handle_init_mark_tracker(const char __user **filename_user)
 
 long __nocfi ksu_hook_newfstatat(int orig_nr, const struct pt_regs *regs)
 {
+    /* path_hide runs first: it answers ENOENT for /data/adb as a stock boot
+     * would, and must not be bypassed by the su redirect below. */
+    if (ksu_path_hide_block(regs, 2))
+        return -ENOENT;
+
     if (!ksu_su_compat_enabled)
         return ksu_syscall_table[orig_nr](regs);
 
@@ -58,10 +65,52 @@ long __nocfi ksu_hook_newfstatat(int orig_nr, const struct pt_regs *regs)
 
 long __nocfi ksu_hook_faccessat(int orig_nr, const struct pt_regs *regs)
 {
+    if (ksu_path_hide_block(regs, 2))
+        return -ENOENT;
+
     if (!ksu_su_compat_enabled)
         return ksu_syscall_table[orig_nr](regs);
 
     return ksu_handle_faccessat_sucompat(orig_nr, (struct pt_regs *)regs);
+}
+
+#ifdef __NR_faccessat2
+long __nocfi ksu_hook_faccessat2(int orig_nr, const struct pt_regs *regs)
+{
+    if (ksu_path_hide_block(regs, 2))
+        return -ENOENT;
+
+    return ksu_syscall_table[orig_nr](regs);
+}
+#endif
+
+long __nocfi ksu_hook_openat(int orig_nr, const struct pt_regs *regs)
+{
+    if (ksu_path_hide_block(regs, 2))
+        return -ENOENT;
+
+    return ksu_syscall_table[orig_nr](regs);
+}
+
+long __nocfi ksu_hook_statx(int orig_nr, const struct pt_regs *regs)
+{
+    if (ksu_path_hide_block(regs, 2))
+        return -ENOENT;
+
+    return ksu_syscall_table[orig_nr](regs);
+}
+
+long __nocfi ksu_hook_statfs(int orig_nr, const struct pt_regs *regs)
+{
+    if (ksu_path_hide_block(regs, 1))
+        return -ENOENT;
+
+    return ksu_syscall_table[orig_nr](regs);
+}
+
+long __nocfi ksu_hook_getdents64(int orig_nr, const struct pt_regs *regs)
+{
+    return ksu_path_hide_getdents64(orig_nr, (struct pt_regs *)regs);
 }
 
 DEFINE_STATIC_KEY_TRUE(ksud_execve_key);
