@@ -71,6 +71,7 @@ static int path_hide_feature_set(u64 value)
  * never on the syscall path.
  */
 #define PATH_HIDE_FORCED_MAX 64
+#define PATH_HIDE_FORCED_BUF 1024
 #define PATH_HIDE_FORCED_FILE "/data/adb/yueyu/pathhide.list"
 
 static uid_t path_hide_forced[PATH_HIDE_FORCED_MAX];
@@ -79,21 +80,26 @@ static int path_hide_forced_count;
 static void path_hide_load_forced(void)
 {
     struct file *f;
-    char buf[2048];
+    char *buf;
     loff_t pos = 0;
     ssize_t n;
     int count = 0;
     char *p;
 
+    buf = kmalloc(PATH_HIDE_FORCED_BUF, GFP_KERNEL);
+    if (!buf)
+        return;
     f = filp_open(PATH_HIDE_FORCED_FILE, O_RDONLY, 0);
     if (IS_ERR(f)) {
+        kfree(buf);
         path_hide_forced_count = 0;
         pr_info("path_hide: no forced list (%ld)\n", PTR_ERR(f));
         return;
     }
-    n = kernel_read(f, buf, sizeof(buf) - 1, &pos);
+    n = kernel_read(f, buf, PATH_HIDE_FORCED_BUF - 1, &pos);
     filp_close(f, NULL);
     if (n <= 0) {
+        kfree(buf);
         path_hide_forced_count = 0;
         return;
     }
@@ -116,6 +122,7 @@ static void path_hide_load_forced(void)
             count < PATH_HIDE_FORCED_MAX)
             path_hide_forced[count++] = (uid_t)v;
     }
+    kfree(buf);
     path_hide_forced_count = count;
     pr_info("path_hide: loaded %d forced uid(s)\n", count);
 }
