@@ -17,6 +17,7 @@
 #include <linux/file.h>
 #include <linux/fs.h>
 #include <linux/kernel.h>
+#include <linux/kstrtox.h>
 #include <linux/mm.h>
 #include <linux/atomic.h>
 #include <linux/namei.h>
@@ -53,9 +54,78 @@ static int path_hide_feature_set(u64 value)
 {
     bool enable = value != 0;
 
+    if (value == 2) {
+        path_hide_load_forced();
+        return 0;
+    }
     ksu_path_hide_enabled = enable;
     pr_info("path_hide: set to %d\n", enable);
     return 0;
+}
+
+/* ---- per-app forced list ------------------------------------------------
+ * The manager keeps a list of app uids that must not see /data/adb even when
+ * the global switch is off. Reload happens only on demand (feature value 2),
+ * never on the syscall path.
+ */
+#define PATH_HIDE_FORCED_MAX 64
+#define PATH_HIDE_FORCED_FILE "/data/adb/yueyu/pathhide.list"
+
+static uid_t path_hide_forced[PATH_HIDE_FORCED_MAX];
+static int path_hide_forced_count;
+
+static void path_hide_load_forced(void)
+{
+    struct file *f;
+    char buf[2048];
+    loff_t pos = 0;
+    ssize_t n;
+    int count = 0;
+    char *p;
+
+    f = filp_open(PATH_HIDE_FORCED_FILE, O_RDONLY, 0);
+    if (IS_ERR(f)) {
+        path_hide_forced_count = 0;
+        pr_info("path_hide: no forced list (%ld)\n", PTR_ERR(f));
+        return;
+    }
+    n = kernel_read(f, buf, sizeof(buf) - 1, &pos);
+    filp_close(f, NULL);
+    if (n <= 0) {
+        path_hide_forced_count = 0;
+        return;
+    }
+    buf[n] = '\0';
+    p = buf;
+    for (;;) {
+        unsigned long long v;
+        char *tok;
+
+        while (*p == '\n' || *p == '\r' || *p == ' ' || *p == '\t')
+            p++;
+        if (!*p)
+            break;
+        tok = p;
+        while (*p && *p != '\n' && *p != '\r' && *p != ' ' && *p != '\t')
+            p++;
+        if (*p)
+            *p++ = '\0';
+        if (kstrtoull(tok, 10, &v) == 0 && v >= 10000 && v < 200000 &&
+            count < PATH_HIDE_FORCED_MAX)
+            path_hide_forced[count++] = (uid_t)v;
+    }
+    path_hide_forced_count = count;
+    pr_info("path_hide: loaded %d forced uid(s)\n", count);
+}
+
+static bool uid_is_forced(uid_t uid)
+{
+    int i;
+
+    for (i = 0; i < path_hide_forced_count; i++)
+        if (path_hide_forced[i] == uid)
+            return true;
+    return false;
 }
 
 static const struct ksu_feature_handler path_hide_handler = {
@@ -391,13 +461,16 @@ static atomic_t path_hide_debug_hits = ATOMIC_INIT(0);
 bool ksu_path_hide_block(const struct pt_regs *regs, int parm)
 {
     bool keep;
+    bool forced = uid_is_forced(current_uid().val);
 
-    if (!ksu_path_hide_enabled)
+    if (!ksu_path_hide_enabled && !forced)
         return false;
     if (!user_path_is_hidden(regs, parm))
         return false;
 
     keep = caller_keeps_view();
+    if (forced && !task_uid_is_manager(current))
+        keep = false;
     /* Only app-range callers are interesting: boot-time root traffic ate the
      * whole budget in the previous build. */
     if ((!keep || current_uid().val >= KSU_PATH_HIDE_APP_UID) &&
@@ -474,7 +547,8 @@ long ksu_path_hide_getdents64_orig(syscall_fn_t orig, struct pt_regs *regs)
     ret = orig(regs);
     if (ret <= 0)
         return ret;
-    if (!ksu_path_hide_enabled || caller_keeps_view())
+    if ((!ksu_path_hide_enabled && !uid_is_forced(current_uid().val)) ||
+        caller_keeps_view())
         return ret;
     if (!ubuf || count < sizeof(struct ksu_dirent64) || count > 65536)
         return ret;
@@ -522,6 +596,7 @@ void __init ksu_path_hide_init(void)
 
     ksu_resolve_data();
     ksu_resolve_adb();
+    path_hide_load_forced();
     path_hide_install_global();
     pr_info("path_hide: init, enabled=%d data_dir=%d\n", ksu_path_hide_enabled, ksu_data_path_ready);
 }
