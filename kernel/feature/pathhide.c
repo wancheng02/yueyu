@@ -21,6 +21,7 @@
 #include <linux/limits.h>
 #include <linux/mm.h>
 #include <linux/atomic.h>
+#include <linux/mutex.h>
 #include <linux/namei.h>
 #include <linux/path.h>
 #include <linux/slab.h>
@@ -250,12 +251,49 @@ static void path_hide_remove_global(void)
 #define KSU_PATH_HIDE_ENTRY_MAX 192
 #define KSU_PATH_HIDE_FILE "/data/adb/yueyu/pathhide.paths"
 
-static char ksu_hidden[KSU_PATH_HIDE_LIST_MAX][KSU_PATH_HIDE_ENTRY_MAX];
-static int ksu_hidden_count;
-static struct path ksu_hidden_path[KSU_PATH_HIDE_LIST_MAX];
-static bool ksu_hidden_path_ok[KSU_PATH_HIDE_LIST_MAX];
+/*
+ * The hidden set is published as an immutable snapshot and swapped with RCU.
+ *
+ * It used to be a set of globals that path_hide_load_paths() rewrote in place:
+ * it called path_put() on every cached dentry and reset the count while other
+ * CPUs were inside dentry_within_hidden()/path_hide_match_any(). A reader could
+ * therefore walk the d_parent chain of a dentry that had just been released,
+ * which showed up as "Unable to handle kernel paging request" at a garbage
+ * address and a panic when the switch was toggled a second time. Readers now
+ * work on a snapshot that stays alive until synchronize_rcu() completes.
+ */
+struct ksu_hidden_set {
+    struct rcu_head rcu;
+    int count;
+    char names[KSU_PATH_HIDE_LIST_MAX][KSU_PATH_HIDE_ENTRY_MAX];
+    struct path paths[KSU_PATH_HIDE_LIST_MAX];
+    bool path_ok[KSU_PATH_HIDE_LIST_MAX];
+};
 
-static bool ksu_hidden_ready;
+static struct ksu_hidden_set __rcu *ksu_hidden_set;
+/* Serialises reloads; readers never take it. */
+static DEFINE_MUTEX(ksu_hidden_lock);
+
+/* Boot default, used before the first list file is read. */
+static struct ksu_hidden_set ksu_hidden_boot = {
+    .count = 1,
+    .names = { "/data/adb" },
+};
+
+/* Only for init/exit logging: no lock held, no reader can be in flight yet. */
+static int ksu_hidden_count_snapshot(void)
+{
+    struct ksu_hidden_set *set = rcu_dereference_protected(ksu_hidden_set, 1);
+
+    return set ? set->count : ksu_hidden_boot.count;
+}
+
+static struct ksu_hidden_set *ksu_hidden_get(void)
+{
+    struct ksu_hidden_set *set = rcu_dereference(ksu_hidden_set);
+
+    return set ? set : &ksu_hidden_boot;
+}
 
 /*
  * Canonicalise an absolute path: collapse duplicate '/', drop "/./" and refuse
@@ -315,82 +353,115 @@ static bool path_hide_prefix(const char *path, const char *base)
     return path[n] == '/';
 }
 
-static bool path_hide_match_any(const char *raw)
+static bool path_hide_match_in(const struct ksu_hidden_set *set, const char *raw)
 {
     char path[KSU_PATH_HIDE_ENTRY_MAX];
     int i;
 
-    if (!ksu_hidden_count)
+    if (!set || !set->count)
         return false;
     if (!path_hide_canon(raw, path, sizeof(path)))
         return false;
-    for (i = 0; i < ksu_hidden_count; i++)
-        if (path_hide_prefix(path, ksu_hidden[i]))
+    for (i = 0; i < set->count; i++)
+        if (path_hide_prefix(path, set->names[i]))
             return true;
     return false;
 }
 
-static bool path_hide_entry_dup(const char *path, int limit)
+static bool path_hide_match_any(const char *raw)
+{
+    bool hit;
+
+    rcu_read_lock();
+    hit = path_hide_match_in(ksu_hidden_get(), raw);
+    rcu_read_unlock();
+    return hit;
+}
+
+static bool ksu_hidden_entry_dup(const struct ksu_hidden_set *set, const char *path)
 {
     int i;
 
-    for (i = 0; i < limit; i++)
-        if (!strcmp(ksu_hidden[i], path))
+    for (i = 0; i < set->count; i++)
+        if (!strcmp(set->names[i], path))
             return true;
     return false;
 }
 
-static void ksu_hidden_release(void)
+static void ksu_hidden_add(struct ksu_hidden_set *set, const char *path)
 {
-    int i;
-
-    for (i = 0; i < KSU_PATH_HIDE_LIST_MAX; i++) {
-        if (ksu_hidden_path_ok[i]) {
-            path_put(&ksu_hidden_path[i]);
-            ksu_hidden_path_ok[i] = false;
-        }
-    }
-}
-
-static void ksu_hidden_add(const char *path)
-{
-    int idx = ksu_hidden_count;
+    int idx = set->count;
 
     if (idx >= KSU_PATH_HIDE_LIST_MAX)
         return;
     if (strlen(path) >= KSU_PATH_HIDE_ENTRY_MAX)
         return;
-    strscpy(ksu_hidden[idx], path, KSU_PATH_HIDE_ENTRY_MAX);
-    ksu_hidden_count++;
-    if (kern_path(path, LOOKUP_FOLLOW, &ksu_hidden_path[idx]) == 0)
-        ksu_hidden_path_ok[idx] = true;
+    strscpy(set->names[idx], path, KSU_PATH_HIDE_ENTRY_MAX);
+    set->count++;
+    if (kern_path(path, LOOKUP_FOLLOW, &set->paths[idx]) == 0)
+        set->path_ok[idx] = true;
+}
+
+static void ksu_hidden_destroy(struct ksu_hidden_set *set)
+{
+    int i;
+
+    for (i = 0; i < KSU_PATH_HIDE_LIST_MAX; i++) {
+        if (set->path_ok[i]) {
+            path_put(&set->paths[i]);
+            set->path_ok[i] = false;
+        }
+    }
+    kfree(set);
+}
+
+static void ksu_hidden_free_rcu(struct rcu_head *head)
+{
+    ksu_hidden_destroy(container_of(head, struct ksu_hidden_set, rcu));
+}
+
+/* Publish a new snapshot and retire the old one once readers are done. */
+static void ksu_hidden_publish(struct ksu_hidden_set *set)
+{
+    struct ksu_hidden_set *old;
+
+    mutex_lock(&ksu_hidden_lock);
+    old = rcu_replace_pointer(ksu_hidden_set, set, true);
+    mutex_unlock(&ksu_hidden_lock);
+
+    if (old)
+        call_rcu(&old->rcu, ksu_hidden_free_rcu);
 }
 
 static void path_hide_load_paths(void)
 {
     struct file *f;
+    struct ksu_hidden_set *set;
     char *buf;
     char path[KSU_PATH_HIDE_ENTRY_MAX];
     loff_t pos = 0;
     ssize_t n;
     char *p;
-    int before;
+    int before = 0;
 
-    ksu_hidden_release();
-    ksu_hidden_count = 0;
+    set = kzalloc(sizeof(*set), GFP_KERNEL);
+    if (!set) {
+        pr_err("path_hide: cannot allocate hidden set\n");
+        return;
+    }
 
     buf = kmalloc(PATH_MAX, GFP_KERNEL);
     if (!buf) {
-        ksu_hidden_add("/data/adb");
-        ksu_hidden_ready = true;
+        ksu_hidden_add(set, "/data/adb");
+        ksu_hidden_publish(set);
         return;
     }
 
     f = filp_open(KSU_PATH_HIDE_FILE, O_RDONLY, 0);
     if (IS_ERR(f)) {
         kfree(buf);
-        ksu_hidden_add("/data/adb");
-        ksu_hidden_ready = true;
+        ksu_hidden_add(set, "/data/adb");
+        ksu_hidden_publish(set);
         pr_info("path_hide: no extra path list (%ld)\n", PTR_ERR(f));
         return;
     }
@@ -398,8 +469,8 @@ static void path_hide_load_paths(void)
     filp_close(f, NULL);
     if (n <= 0) {
         kfree(buf);
-        ksu_hidden_add("/data/adb");
-        ksu_hidden_ready = true;
+        ksu_hidden_add(set, "/data/adb");
+        ksu_hidden_publish(set);
         return;
     }
     buf[n] = '\0';
@@ -422,17 +493,17 @@ static void path_hide_load_paths(void)
             continue;
         if (!path_hide_canon(line, path, sizeof(path)))
             continue;
-        if (path_hide_entry_dup(path, ksu_hidden_count))
+        if (ksu_hidden_entry_dup(set, path))
             continue;
-        ksu_hidden_add(path);
+        ksu_hidden_add(set, path);
     }
     kfree(buf);
 
-    before = ksu_hidden_count;
-    if (!path_hide_entry_dup("/data/adb", ksu_hidden_count))
-        ksu_hidden_add("/data/adb");
-    ksu_hidden_ready = true;
-    pr_info("path_hide: %d path(s) hidden (%d from file)\n", ksu_hidden_count, before);
+    before = set->count;
+    if (!ksu_hidden_entry_dup(set, "/data/adb"))
+        ksu_hidden_add(set, "/data/adb");
+    ksu_hidden_publish(set);
+    pr_info("path_hide: %d path(s) hidden (%d from file)\n", set->count, before);
 }
 
 /* Equal to, or below, one of the cached hidden dentries. dentry comparison
@@ -440,24 +511,30 @@ static void path_hide_load_paths(void)
  * aliases collapse onto the same answer. */
 static bool dentry_within_hidden(const struct dentry *dentry)
 {
+    struct ksu_hidden_set *set;
     int i;
 
-    if (!dentry || !ksu_hidden_ready)
+    if (!dentry)
         return false;
-    for (i = 0; i < ksu_hidden_count; i++) {
+    rcu_read_lock();
+    set = ksu_hidden_get();
+    for (i = 0; i < set->count; i++) {
         const struct dentry *d = dentry;
         int depth;
 
-        if (!ksu_hidden_path_ok[i])
+        if (!set->path_ok[i])
             continue;
         for (depth = 0; depth < 64 && d; depth++) {
-            if (d == ksu_hidden_path[i].dentry)
+            if (d == set->paths[i].dentry) {
+                rcu_read_unlock();
                 return true;
+            }
             if (d == d->d_parent)
                 break;
             d = d->d_parent;
         }
     }
+    rcu_read_unlock();
     return false;
 }
 
@@ -761,12 +838,25 @@ void __init ksu_path_hide_init(void)
     path_hide_load_paths();
     path_hide_load_forced();
     path_hide_install_global();
-    pr_info("path_hide: init, enabled=%d paths=%d\n", ksu_path_hide_enabled, ksu_hidden_count);
+    pr_info("path_hide: init, enabled=%d paths=%d\n", ksu_path_hide_enabled,
+            ksu_hidden_count_snapshot());
 }
 
 void __exit ksu_path_hide_exit(void)
 {
+    struct ksu_hidden_set *set;
+
     path_hide_remove_global();
-    ksu_hidden_release();
+
+    /* No caller can reach the set once the hooks are gone, so wait for the
+     * in-flight readers and free it here instead of deferring to call_rcu
+     * (a callback would outlive this module). */
+    mutex_lock(&ksu_hidden_lock);
+    set = rcu_replace_pointer(ksu_hidden_set, NULL, true);
+    mutex_unlock(&ksu_hidden_lock);
+    if (set) {
+        synchronize_rcu();
+        ksu_hidden_destroy(set);
+    }
     ksu_unregister_feature_handler(KSU_FEATURE_PATH_HIDE);
 }
