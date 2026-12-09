@@ -795,16 +795,20 @@ static const struct ksu_ioctl_cmd_map ksu_ioctl_handlers[] = {
         .perm_check = manager_or_root
     },
     {
+        // manager_or_root 而不是 only_manager：管理器 App 被卸载后内核会把
+        // ksu_manager_appid 置为 -1（throne_tracker 的 "manager is uninstalled"），
+        // 此后 only_manager 谁都不认，Root 也没法改任何应用的授权策略。
+        // 网页管理器要能在「App 不存在」时继续工作，所以放宽到 root。
         .cmd = KSU_IOCTL_GET_APP_PROFILE,
         .name = "GET_APP_PROFILE",
         .handler = do_get_app_profile,
-        .perm_check = only_manager
+        .perm_check = manager_or_root
     },
     {
         .cmd = KSU_IOCTL_SET_APP_PROFILE,
         .name = "SET_APP_PROFILE",
         .handler = do_set_app_profile,
-        .perm_check = only_manager
+        .perm_check = manager_or_root
     },
     {
         .cmd = KSU_IOCTL_GET_FEATURE,
