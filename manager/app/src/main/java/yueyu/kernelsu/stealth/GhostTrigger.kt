@@ -96,7 +96,19 @@ object GhostTrigger {
             # 只在用户确实开着幽灵模式时继续（root 可读 app 的 prefs）。
             # 起不来的原因必须留痕：之前这一行静默 exit 0，事后完全看不出
             # 监听到底是「没被拉起」还是「拉起来自己退了」。
-            if ! grep -q 'name="ghost" value="true"' "${'$'}{PREFS}" 2>/dev/null; then
+            # App 侧写 prefs 是靠 SharedPreferences，落盘可能比脚本启动慢半拍，
+            # 所以这里给最多 5 秒宽限，别把「还没写下去」当成「用户没开」。
+            ok=0
+            tries=0
+            while [ ${'$'}tries -lt 25 ]; do
+                if grep -q 'name="ghost" value="true"' "${'$'}{PREFS}" 2>/dev/null; then
+                    ok=1
+                    break
+                fi
+                tries=${'$'}((tries + 1))
+                sleep 0.2
+            done
+            if [ "${'$'}ok" != "1" ]; then
                 printf '[%s] ghost: prefs 不可读或 ghost 未开，退出（%s）\n' \
                     "${'$'}(date '+%m-%d %H:%M:%S')" "${'$'}{PREFS}" \
                     >> /data/adb/yueyu/work/trigger.log 2>/dev/null
@@ -254,7 +266,11 @@ object GhostTrigger {
             "kill -TERM \$P 2>/dev/null; }; " +
             "pkill -f 'yueyu/[t]rigger[.]sh' 2>/dev/null; rm -f $PIDFILE; true"
 
-    private fun start(): String? = sh(stopCmd() + "; setsid /system/bin/sh $SCRIPT </dev/null >/dev/null 2>&1 &")
+    // 末尾的 sleep 是给 apply() 留的判断窗口：setsid 是异步的，立刻读 pid 文件会读空，
+    // 于是「其实起来了」被判成失败、入口白撤一次。脚本在起 getevent 之前就写 pid，
+    // 1 秒足够。
+    private fun start(): String? =
+        sh(stopCmd() + "; setsid /system/bin/sh $SCRIPT </dev/null >/dev/null 2>&1 & sleep 1")
 
     /** 监听是否真的在跑：pid 文件里的进程必须活着，且命令行确实是我们的脚本。 */
     private fun isRunning(): Boolean {
@@ -275,17 +291,29 @@ object GhostTrigger {
     fun apply(c: Context, on: Boolean, seq: String, allow: List<String>): Boolean {
         return if (on) {
             if (!install(c, seq, allow)) return false
+            // 顺序是关键：trigger.sh 起来第一件事就是 grep prefs 里的 ghost=true，
+            // 写在这一步之后的话监听会立刻 exit 0（2026-12-09 实测：磁贴和图标都
+            // 撤掉了、监听却没在跑，桌面/控制中心/按键三个入口全丢）。先落状态再起监听。
+            StealthStore.setTriggerSeq(c, seq)
+            StealthStore.setAllowList(c, allow)
+            // 必须 commit：脚本起来立刻 grep 磁盘上的 xml，apply() 的异步落盘会读空。
+            StealthStore.setGhostSync(c, true)
             start()
+            // 监听没真跑起来就绝不撤入口：宁可这次开不起来，也不能让用户被锁在外面。
+            if (!isRunning()) {
+                Log.w(TAG, "ghost on: listener not running, rollback")
+                StealthStore.setGhost(c, false)
+                StealthStore.setOn(c, false)
+                StealthStore.setIconHidden(c, false)
+                return false
+            }
             StealthStore.setOn(c, false)
             StealthStore.setTileShown(c, false)
             StealthStore.setIconHidden(c, true)
-            StealthStore.setTriggerSeq(c, seq)
-            StealthStore.setAllowList(c, allow)
-            StealthStore.setGhost(c, true)
             Log.i(TAG, "ghost on, seq=$seq, allow=${allow.ifEmpty { listOf("<any>") }}")
             true
         } else {
-            sh(stopCmd() + "; rm -f $SERVICE $SCRIPT $LAUNCHSH $ALLOWFILE")
+            sh(stopCmd() + "; rm -f $SERVICE $SCRIPT $LAUNCHSH $ALLOWFILE $SEQFILE")
             StealthStore.setGhost(c, false)
             StealthStore.setOn(c, false)
             StealthStore.setIconHidden(c, false)

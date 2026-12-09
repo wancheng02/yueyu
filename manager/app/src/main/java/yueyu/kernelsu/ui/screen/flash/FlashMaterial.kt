@@ -71,9 +71,12 @@ fun FlashScreenMaterial(
                     Text(
                         stringResource(
                             when (state.flashingStatus) {
-                                FlashingStatus.FLASHING -> R.string.flashing
-                                FlashingStatus.SUCCESS -> R.string.flash_success
-                                FlashingStatus.FAILED -> R.string.flash_failed
+                                FlashingStatus.FLASHING ->
+                                    if (state.patchedOnly) R.string.patching else R.string.flashing
+                                FlashingStatus.SUCCESS ->
+                                    if (state.patchedOnly) R.string.patch_success else R.string.flash_success
+                                FlashingStatus.FAILED ->
+                                    if (state.patchedOnly) R.string.patch_failed else R.string.flash_failed
                             }
                         )
                     )

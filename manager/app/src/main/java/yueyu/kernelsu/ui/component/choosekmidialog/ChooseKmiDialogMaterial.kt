@@ -36,7 +36,14 @@ fun ChooseKmiDialogMaterial(
         value = getCurrentKmi()
     }
 
-    val selectedKmi = remember(currentKmi) { mutableStateOf(currentKmi) }
+    // Pre-select the detected KMI; when detection failed, fall back to the first entry we ship
+    // a ko for, so the confirm button is usable instead of being permanently disabled.
+    val selectedKmi = remember(currentKmi, supportedKMIs) {
+        mutableStateOf(
+            currentKmi.takeIf { supportedKMIs.contains(it) }
+                ?: supportedKMIs.firstOrNull().orEmpty()
+        )
+    }
 
     AlertDialog(
         onDismissRequest = {

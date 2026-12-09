@@ -82,6 +82,15 @@ object StealthStore {
         prefs(c).edit().putBoolean(KEY_GHOST, on).apply()
     }
 
+    /**
+     * 同步写 ghost（commit）。trigger.sh 是 shell 脚本，它判断「要不要干活」
+     * 靠的是直接 grep 磁盘上的 xml；而 apply() 的落盘是异步的，脚本被拉起
+     * 的瞬间常常还读不到新值，于是自己 exit 0（2026-12-09 实测）。
+     * 凡是「脚本马上要读」的键，都必须在启动脚本之前 commit 落地。
+     */
+    fun setGhostSync(c: Context, on: Boolean): Boolean =
+        prefs(c).edit().putBoolean(KEY_GHOST, on).commit()
+
     fun triggerSeq(c: Context): String =
         prefs(c).getString(KEY_TRIGGER_SEQ, "down,down,down") ?: "down,down,down"
 

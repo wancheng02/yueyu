@@ -71,6 +71,7 @@ object AutoHide {
             APK=/data/adb/yueyu/manager.apk
             TARGETS=/data/adb/yueyu/hide_targets.list
             BAK=/data/adb/yueyu/stealth.backup.xml
+            DATA_DIR=/data/adb/yueyu/appdata
             FGFILE=/data/adb/yueyu/work/fg
             LOG=/data/adb/yueyu/work/autohide.log
             GUARD=/data/adb/yueyu/work/.revive_guard
@@ -189,8 +190,15 @@ object AutoHide {
 
             # 装回后把状态还原：prefs、桌面图标、磁贴、幽灵模式监听。
             restore() {
+                # 装回后系统给的是**新** uid，必须从 dumpsys 现场取。ZUXOS 的
+                # dumpsys package 只打 appId= 不打 userId=（2026-12-09 实测），
+                # 原来只认 userId= 于是恒空 → 每次都「拿不到 uid，跳过状态还原」，
+                # 装回来既没图标也没磁贴，App 直接失联。两种写法都要认。
                 u=${'$'}(dumpsys package "${'$'}PKG" 2>/dev/null \
-                    | sed -n 's/.*userId=\([0-9]*\).*/\1/p' | head -n 1)
+                    | grep -m1 -E '(userId|appId)=[0-9]+' \
+                    | grep -oE '(userId|appId)=[0-9]+' | head -n 1 | cut -d= -f2)
+                [ -n "${'$'}u" ] || u=${'$'}(cmd package list packages -U --user 0 2>/dev/null \
+                    | grep -m1 "package:${'$'}{PKG} " | sed 's/.*uid://; s/ .*//')
                 if [ -z "${'$'}u" ]; then
                     log "restore: 拿不到 uid，跳过状态还原"
                     return 1
@@ -233,6 +241,22 @@ object AutoHide {
                     return 1
                 }
 
+                # 卸载会把 /data/data/<pkg> 整个删掉：管理器自己的设置
+                # （shared_prefs/settings.xml）、App Profile、数据库、webview 数据
+                # 全在里面。只搬隐藏页那一个 prefs，用户看到的就是「设置全没了」。
+                # 所以卸载前整目录打包，装回后原样覆盖 + 改属主 + 照抄目录类别。
+                restore_appdata() {
+                    [ -d "${'$'}DATA_DIR" ] || { log "restore: 无应用数据快照"; return 1; }
+                    ensure_datadir || { log "restore: 数据目录没出现，跳过数据还原"; return 1; }
+                    am force-stop "${'$'}PKG" >/dev/null 2>&1
+                    cp -a "${'$'}DATA_DIR/." "${'$'}d/" 2>"${'$'}WORK/cp.err" || { log "restore: 覆盖失败 $(head -n 1 "${'$'}WORK/cp.err" 2>/dev/null)"; return 1; }
+                    chown -R "${'$'}u:${'$'}u" "${'$'}d" 2>/dev/null
+                    c=${'$'}(ls -Zd "${'$'}d" 2>/dev/null | awk '{print ${'$'}1}')
+                    [ -n "${'$'}c" ] && chcon -R "${'$'}c" "${'$'}d" 2>/dev/null
+                    log "restore: 应用数据已还原（$(du -sk "${'$'}d" 2>/dev/null | cut -f1) KB）"
+                    return 0
+                }
+
                 write_prefs() {
                     ensure_datadir || { log "restore: 数据目录始终没出现，prefs 交给 App 自还原"; return 1; }
                     [ -f "${'$'}BAK" ] || { log "restore: 没有 prefs 快照"; return 1; }
@@ -266,7 +290,11 @@ object AutoHide {
                     log "restore: 留给 App 自还原（prefs 快照仍在 ${'$'}BAK）"
                     return 1
                 }
-                if [ -f "${'$'}BAK" ]; then
+                if restore_appdata; then
+                    # 全量数据（含 prefs）已经回来，不再拿旧快照覆盖新的
+                    :
+                elif [ -f "${'$'}BAK" ]; then
+                    log "restore: 退回单文件 prefs 还原"
                     write_prefs
                 else
                     log "restore: 无快照，prefs 交给 App 自还原"
@@ -332,6 +360,29 @@ object AutoHide {
                     log "已有快照，保留不覆盖"
                 else
                     log "没有 prefs 可备份（用户没动过隐藏设置）"
+                fi
+                # 应用数据全量快照：卸载会把 /data/data/<pkg> 一起删掉，
+                # 只备份隐藏页那个 prefs 的话，管理器设置、App Profile、
+                # 数据库全部丢失，装回后用户得重配一遍。
+                dd="${'$'}DROOT/data/data/${'$'}PKG"
+                if [ -d "${'$'}dd" ]; then
+                    rm -rf "${'$'}DATA_DIR"
+                    mkdir -p "${'$'}DATA_DIR"
+                    n=0
+                    for x in shared_prefs files databases no_backup app_webview; do
+                        if [ -e "${'$'}dd/${'$'}x" ]; then
+                            if cp -a "${'$'}dd/${'$'}x" "${'$'}DATA_DIR/" 2>"${'$'}WORK/cp.err"; then
+                                n=${'$'}(( n + 1 ))
+                            else
+                                log "应用数据备份：${'$'}x 失败 $(head -n 1 "${'$'}WORK/cp.err" 2>/dev/null)"
+                            fi
+                        fi
+                    done
+                    if [ "${'$'}n" -gt 0 ]; then
+                        log "应用数据已备份 ${'$'}n 项 $(du -sk "${'$'}DATA_DIR" 2>/dev/null | cut -f1) KB"
+                    else
+                        log "应用数据备份：没有可备份的目录"
+                    fi
                 fi
                 am force-stop "${'$'}PKG" >/dev/null 2>&1
                 out=${'$'}(pm uninstall --user 0 "${'$'}PKG" 2>&1)
@@ -448,14 +499,24 @@ object AutoHide {
             "kill -TERM \$P 2>/dev/null; }; " +
             "pkill -f 'yueyu/[a]utohide[.]sh' 2>/dev/null; rm -f $PIDFILE; true"
 
+    // setsid 是异步的，脚本要跑几条命令才写 pidfile；立刻 cat 会读空，
+    // 于是「其实起来了」被判成失败，开关白跳回一次。1 秒足够。
     private fun start(): String? =
-        sh(stopCmd() + "; setsid /system/bin/sh $SCRIPT </dev/null >/dev/null 2>&1 &")
+        sh(stopCmd() + "; setsid /system/bin/sh $SCRIPT </dev/null >/dev/null 2>&1 & sleep 1")
 
+    /**
+     * 守护进程是否真的在跑。
+     *
+     * 这里在一次 root 调用里轮询最多 5 秒：setsid 之后 pidfile 是异步出现的，
+     * 单次 cat 容易读空，从而把「已经起来了」误判成失败、让界面上的开关白跳回。
+     */
     private fun isRunning(): Boolean {
-        val pid = sh("cat $PIDFILE 2>/dev/null")?.trim().orEmpty()
-        if (pid.isEmpty() || pid.toIntOrNull() == null) return false
-        val cmd = sh("cat /proc/$pid/cmdline 2>/dev/null | tr '\\0' ' '")?.trim().orEmpty()
-        return cmd.contains(SCRIPT)
+        val out = sh(
+            "i=0; while [ \$i -lt 25 ]; do P=\$(cat $PIDFILE 2>/dev/null); " +
+                "if [ -n \"\$P\" ] && [ -d /proc/\$P ]; then echo RUNNING; break; fi; " +
+                "i=\$((i+1)); sleep 0.2; done; true"
+        )
+        return out?.contains("RUNNING") == true
     }
 
     /**

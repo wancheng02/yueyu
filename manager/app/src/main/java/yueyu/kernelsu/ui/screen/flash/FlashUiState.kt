@@ -10,6 +10,8 @@ data class FlashUiState(
     val flashingStatus: FlashingStatus,
     val showJailbreakWarning: Boolean,
     @param:StringRes val rebootLabelRes: Int,
+    /** True when the image is only patched and written to a file, never flashed. */
+    val patchedOnly: Boolean = false,
 )
 
 @Immutable

@@ -215,6 +215,9 @@
     <string name="flashing">Flashing</string>
     <string name="flash_success">Flash success</string>
     <string name="flash_failed">Flash failed</string>
+    <string name="patching">Patching</string>
+    <string name="patch_success">Patch success</string>
+    <string name="patch_failed">Patch failed</string>
     <string name="selected_lkm">Selected LKM: %s</string>
     <string name="save_log">Save logs</string>
     <string name="log_saved">Logs saved</string>

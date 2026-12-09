@@ -26,10 +26,14 @@ fun getGitDescribe(): String {
 }
 
 fun getVersionCode(): Int {
+    // -PKSU_VERSION_CODE=30042 lets a build be published without first committing, because
+    // the commit count alone would repeat the previous version code.
+    project.findProperty("KSU_VERSION_CODE")?.toString()?.toIntOrNull()?.let { return it }
     val commitCount = getGitCommitCount()
     return 30000 + commitCount
 }
 
 fun getVersionName(): String {
+    project.findProperty("KSU_VERSION_NAME")?.toString()?.takeIf { it.isNotBlank() }?.let { return it }
     return getGitDescribe()
 }

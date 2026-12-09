@@ -88,7 +88,9 @@ fun StealthPagerMaterial(bottomInnerPadding: Dp) {
         if (busy) return
         busy = true
         Thread {
-            val ok = action()
+            // action 里全是 root 调用，抛异常也要把 busy 放回来，
+            // 否则开关会一直灰着，只能退出页面再进。
+            val ok = runCatching { action() }.getOrDefault(false)
             Handler(Looper.getMainLooper()).post {
                 after(ok)
                 busy = false

@@ -16,7 +16,10 @@ add_library(kernelsu
         ksu.cc
         )
 
-target_include_directories(kernelsu PRIVATE .)
+# ksu.h includes "uapi/ksu.h" through a symlink to the repo's uapi/ directory. That
+# symlink does not survive a Windows checkout (core.symlinks=false), so point the include
+# path at the real directory instead: the repo root is the parent of uapi/.
+target_include_directories(kernelsu PRIVATE . ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../)
 
 find_library(log-lib log)
 

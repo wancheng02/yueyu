@@ -85,6 +85,7 @@ fun FlashScreenMiuix(
         topBar = {
             TopBar(
                 state.flashingStatus,
+                patchedOnly = state.patchedOnly,
                 onBack = actions.onBack,
                 onSave = actions.onSaveLog,
                 backdrop = backdrop,
@@ -159,6 +160,7 @@ fun FlashScreenMiuix(
 @Composable
 private fun TopBar(
     status: FlashingStatus,
+    patchedOnly: Boolean,
     onBack: () -> Unit = {},
     onSave: () -> Unit = {},
     backdrop: LayerBackdrop?,
@@ -168,9 +170,12 @@ private fun TopBar(
         SmallTopAppBar(
             title = stringResource(
                 when (status) {
-                    FlashingStatus.FLASHING -> R.string.flashing
-                    FlashingStatus.SUCCESS -> R.string.flash_success
-                    FlashingStatus.FAILED -> R.string.flash_failed
+                    FlashingStatus.FLASHING ->
+                        if (patchedOnly) R.string.patching else R.string.flashing
+                    FlashingStatus.SUCCESS ->
+                        if (patchedOnly) R.string.patch_success else R.string.flash_success
+                    FlashingStatus.FAILED ->
+                        if (patchedOnly) R.string.patch_failed else R.string.flash_failed
                 }
             ),
             color = barColor,

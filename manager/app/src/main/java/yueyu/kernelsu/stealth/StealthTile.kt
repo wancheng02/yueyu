@@ -39,16 +39,21 @@ class StealthTile : TileService() {
      */
     override fun onClick() {
         val c = applicationContext
-        // 开关状态以 prefs 为准（装完默认 off），点一下 = 进入隐藏模式并进 App，
-        // 再点一下 = 退出隐藏模式（还桌面图标，不跳转）。
-        val turningOn = !StealthStore.isOn(c)
+        // 隐藏态（tile_on=true）下磁贴就是唯一入口：点它只负责进 App，
+        // **不**顺手退出隐藏模式。原来的 !isOn 逻辑会让用户从隐藏态进 App
+        // 得点两次，中间还把桌面图标露出来一次（2026-12-09 实测）。
+        // 退出隐藏模式请走 App 内的「隐藏模式」开关或把磁贴从控制中心移除。
+        if (StealthStore.isOn(c)) {
+            launch(c)
+            return
+        }
         // root 调用会弹授权框并阻塞，绝不能放 UI 线程。
         Thread {
-            StealthStore.setOn(c, turningOn)
-            StealthStore.setIconHidden(c, turningOn)
+            StealthStore.setOn(c, true)
+            StealthStore.setIconHidden(c, true)
             Handler(Looper.getMainLooper()).post {
                 render()
-                if (turningOn) launch(c)
+                launch(c)
             }
         }.start()
     }

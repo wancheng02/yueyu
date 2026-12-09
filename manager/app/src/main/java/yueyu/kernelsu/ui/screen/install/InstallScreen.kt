@@ -293,6 +293,9 @@ fun InstallScreen() {
                 // The download flow extracts the KMI itself; no manual
                 // selection needed.
                 is InstallMethod.DownloadFile -> false
+                // A selected image may belong to another device or build, so always let the
+                // user confirm the KMI. The dialog pre-selects the detected one, so this is
+                // one tap rather than a dead end.
                 is InstallMethod.SelectFile -> true
                 else -> isKmiUnknown
             }

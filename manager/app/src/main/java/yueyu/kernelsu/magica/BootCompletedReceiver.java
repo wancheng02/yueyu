@@ -1,7 +1,5 @@
 package yueyu.kernelsu.magica;
 
-import static yueyu.kernelsu.magica.AppZygotePreload.TAG;
-
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -10,6 +8,8 @@ import android.util.Log;
 import yueyu.kernelsu.ui.util.KsuCliKt;
 
 public class BootCompletedReceiver extends BroadcastReceiver {
+
+    private static final String TAG = "KsuBoot";
 
     @Override
     public void onReceive(Context context, Intent intent) {

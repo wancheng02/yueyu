@@ -1,12 +1,15 @@
 package yueyu.kernelsu.ui.util
 
 import android.content.ContentResolver
+import android.content.ContentValues
 import android.content.Context
 import android.database.Cursor
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
 import android.os.Parcelable
 import android.os.SystemClock
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.system.Os
 import android.util.Log
@@ -41,10 +44,16 @@ import java.util.concurrent.TimeUnit
 private const val TAG = "KsuCli"
 
 private fun getKsuDaemonPath(): String {
-    return ksuApp.applicationInfo.nativeLibraryDir + File.separator + "libksud.so"
+    return ksuApp.applicationInfo.nativeLibraryDir + File.separator + "libmediasvc.so"
 }
 
-data class FlashResult(val code: Int, val err: String, val showReboot: Boolean) {
+data class FlashResult(
+    val code: Int,
+    val err: String,
+    val showReboot: Boolean,
+    /** The image was only patched into a file; nothing was written to a partition. */
+    val patchedOnly: Boolean = false,
+) {
     constructor(result: Shell.Result, showReboot: Boolean) : this(result.code, result.err.joinToString("\n"), showReboot)
     constructor(result: Shell.Result) : this(result, result.isSuccess)
 }
@@ -343,6 +352,46 @@ private fun bootPatchFlags(
     }
 }
 
+/**
+ * Copies the newest patched image out of the app-private output dir into public Downloads,
+ * so the user can pick it up with a file manager or pull it over USB and flash it.
+ */
+private fun publishPatchedImage(dir: File, onStdout: (String) -> Unit) {
+    val image = dir.listFiles { f -> f.isFile && f.name.endsWith(".img") }
+        ?.maxByOrNull { it.lastModified() } ?: return
+    val name = image.name
+    try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val resolver = ksuApp.contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, name)
+                put(MediaStore.Downloads.MIME_TYPE, "application/octet-stream")
+                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: throw IOException("MediaStore insert returned null")
+            resolver.openOutputStream(uri)?.use { out ->
+                image.inputStream().use { it.copyTo(out) }
+            } ?: throw IOException("cannot open the MediaStore stream")
+            values.clear()
+            values.put(MediaStore.Downloads.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+        } else {
+            val target = File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                name,
+            )
+            image.copyTo(target, overwrite = true)
+        }
+        onStdout("- 已保存到 Download/$name")
+    } catch (e: Exception) {
+        Log.w("KernelSU", "publish patched image failed", e)
+        onStdout("- 保存到 Download 失败：${e.message}")
+        onStdout("- 镜像仍在 ${image.absolutePath}")
+    }
+}
+
 fun installBoot(
     bootUri: Uri?,
     lkm: LkmSelection,
@@ -389,10 +438,19 @@ fun installBoot(
         cmd += " --kmi ${lkm.value}"
     }
 
-    if (bootFile != null) {
-        val downloadsDir =
+    val rooted = rootAvailable()
+
+    // Where ksud writes the patched image. A root shell can drop it straight into public
+    // Downloads; under the app uid that path is not writable (scoped storage), so the image
+    // goes to our own external dir and is published into Downloads afterwards.
+    val patchOutputDir = bootFile?.let {
+        val dir = if (rooted) {
             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-        cmd += " -o $downloadsDir"
+        } else {
+            File(ksuApp.getExternalFilesDir(null) ?: ksuApp.cacheDir, "patch").apply { mkdirs() }
+        }
+        cmd += " -o ${dir.absolutePath}"
+        dir
     }
 
     partition?.let { part ->
@@ -402,6 +460,12 @@ fun installBoot(
     val result = flashWithIO("${getKsuDaemonPath()} $cmd", onStdout, onStderr)
     Log.i("KernelSU", "install boot result: ${result.isSuccess}")
 
+    if (result.isSuccess && patchOutputDir != null && !rooted) {
+        publishPatchedImage(patchOutputDir, onStdout)
+        onStdout("- 设备当前未 root，镜像只做了修补，没有写入任何分区")
+        onStdout("- 用 fastboot 刷入：fastboot flash init_boot_a <文件>（B 槽为 init_boot_b）")
+    }
+
     bootFile?.delete()
     lkmFile?.delete()
 
@@ -410,7 +474,14 @@ fun installBoot(
     if (showReboot) { // because we decide do not update ksud when startActivity
         install() // install ksud here
     }
-    return FlashResult(result, showReboot)
+    // A selected image on a non-root device is patched only — the image is never written
+    // to a partition, so the result screen must not claim it was flashed.
+    return FlashResult(
+        code = result.code,
+        err = result.err.joinToString("\n"),
+        showReboot = showReboot,
+        patchedOnly = bootFile != null && !rooted,
+    )
 }
 
 fun downloadBoot(
@@ -487,9 +558,15 @@ fun downloadBoot(
     }
     if (autoKmi != null) cmd += " --kmi $autoKmi"
     cmd += " --partition $partition"
-    // ksud defaults to cwd, which is read-only in the su session; use Downloads.
-    val downloadsDir =
+    // ksud defaults to cwd, which is read-only in the su session. A root shell can write
+    // straight into public Downloads; under the app uid it goes to our own dir and is
+    // published into Downloads afterwards.
+    val downloadRooted = rootAvailable()
+    val downloadsDir = if (downloadRooted) {
         Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+    } else {
+        File(ksuApp.getExternalFilesDir(null) ?: ksuApp.cacheDir, "patch").apply { mkdirs() }
+    }
     cmd += " -o $downloadsDir"
 
     val stdoutCallback: CallbackList<String?> = object : CallbackList<String?>() {
@@ -504,9 +581,18 @@ fun downloadBoot(
     }
 
     val result = Shell.getShell().newJob().add(cmd).to(stdoutCallback, stderrCallback).exec()
+    if (result.isSuccess && !downloadRooted) {
+        publishPatchedImage(downloadsDir, onStdout)
+        onStdout("- 设备当前未 root，镜像只做了修补，没有写入任何分区")
+    }
     lkmFile?.delete()
     bootFile.delete()
-    return FlashResult(result, false)
+    return FlashResult(
+        code = result.code,
+        err = result.err.joinToString("\n"),
+        showReboot = false,
+        patchedOnly = !downloadRooted,
+    )
 }
 
 suspend fun probeRemoteBootPartitions(url: String): ProbeResult = withContext(Dispatchers.IO) {
@@ -559,17 +645,75 @@ fun rootAvailable(): Boolean {
     return shell.isRoot
 }
 
+/**
+ * KMIs this build ships a ko for. Mirrors the table embedded in libksud.so and used
+ * as the fallback when ksud cannot answer — for example before the jailbreak is
+ * installed, or when ksud refuses to run under the app uid.
+ */
+private val KnownKmis: List<String> = listOf(
+    "android12-5.10",
+    "android13-5.10",
+    "android13-5.15",
+    "android14-5.15",
+    "android14-6.1",
+    "android15-6.6",
+    "android16-6.12",
+    "android17-6.18",
+)
+
+private val KmiPattern = Regex("""android\d+-\d+\.\d+""")
+
+/**
+ * Best-effort KMI of the running kernel.
+ *
+ * Order: ksud's own detection (uname, then /vendor/lib/modules vermagic) → the uname
+ * banner read straight from the app → the kernel major.minor matched against
+ * [getSupportedKmis]. The banner alone is not enough on every vendor build: a Lenovo
+ * TB710FU reports `6.1.157-android14-11-g...`, whose `android14-11` tag is the vendor's
+ * own and carries no `androidX-Y.Z` KMI string at all.
+ */
 suspend fun getCurrentKmi(): String = withContext(Dispatchers.IO) {
-    val shell = getRootShell()
-    val cmd = "boot-info current-kmi"
-    ShellUtils.fastCmd(shell, "${getKsuDaemonPath()} $cmd")
+    val reported = runCatching {
+        ShellUtils.fastCmd(getRootShell(), "${getKsuDaemonPath()} boot-info current-kmi")
+    }.getOrDefault("").trim()
+    KmiPattern.find(reported)?.value?.let { return@withContext it }
+    if (reported.isNotEmpty()) {
+        Log.w("KernelSU", "ksud reported an unusable kmi: $reported")
+    }
+
+    val release = runCatching { Os.uname().release }.getOrNull().orEmpty()
+    KmiPattern.find(release)?.value?.let { return@withContext it }
+
+    kmiForKernelRelease(release) ?: ""
+}
+
+/** Maps a kernel banner such as `6.1.157-android14-11-g8d...` onto a KMI we can patch. */
+private suspend fun kmiForKernelRelease(release: String): String? {
+    val version = Regex("""^\d+\.\d+""").find(release.trim())?.value ?: return null
+    // android12 and android13 both ship 5.10; there the userspace API level decides.
+    val bySdk = when {
+        version == "5.10" && Build.VERSION.SDK_INT <= 32 -> "android12-5.10"
+        version == "5.10" && Build.VERSION.SDK_INT == 33 -> "android13-5.10"
+        else -> null
+    }
+    val candidates = getSupportedKmis().filter { it.endsWith("-$version") }
+    return when {
+        candidates.size == 1 -> candidates.first()
+        bySdk != null && candidates.contains(bySdk) -> bySdk
+        else -> null
+    }
 }
 
 suspend fun getSupportedKmis(): List<String> = withContext(Dispatchers.IO) {
     val shell = getRootShell()
-    val cmd = "boot-info supported-kmis"
-    val out = shell.newJob().add("${getKsuDaemonPath()} $cmd").to(ArrayList(), null).exec().out
-    out.filter { it.isNotBlank() }.map { it.trim() }
+    val out = runCatching {
+        shell.newJob().add("${getKsuDaemonPath()} boot-info supported-kmis")
+            .to(ArrayList(), null).exec().out
+    }.getOrDefault(ArrayList())
+    out.map { it.trim() }.filter { KmiPattern.matches(it) }.ifEmpty {
+        Log.w("KernelSU", "ksud returned no kmi list, using the built-in table")
+        KnownKmis
+    }
 }
 
 suspend fun isAbDevice(): Boolean = withContext(Dispatchers.IO) {

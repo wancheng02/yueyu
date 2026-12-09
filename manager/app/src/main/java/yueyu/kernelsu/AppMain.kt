@@ -19,9 +19,9 @@ import org.lsposed.hiddenapibypass.HiddenApiBypass
 import java.io.File
 import java.util.Locale
 
-lateinit var ksuApp: KernelSUApplication
+lateinit var ksuApp: AppMain
 
-class KernelSUApplication : Application(), ViewModelStoreOwner {
+class AppMain : Application(), ViewModelStoreOwner {
 
     companion object {
         fun setEnableOnBackInvokedCallback(appInfo: ApplicationInfo, enable: Boolean) {
@@ -55,21 +55,21 @@ class KernelSUApplication : Application(), ViewModelStoreOwner {
             // 应用触发隐身独立于另外两种隐藏方式：幽灵模式开着也要跑，
             // 因为它管的是「管理器这个包在不在」，和图标/磁贴/按键无关。
             runCatching { AutoHide.ensureRunning(this) }
-                .onFailure { android.util.Log.w("KernelSUApplication", "AutoHide.ensureRunning", it) }
+                .onFailure { android.util.Log.w("AppMain", "AutoHide.ensureRunning", it) }
             // 幽灵模式优先级最高：图标和磁贴都不许回来，只保证按键监听在跑。
             if (StealthStore.isGhost(this)) {
                 runCatching { GhostTrigger.ensureRunning(this) }
-                    .onFailure { android.util.Log.w("KernelSUApplication", "ensureRunning", it) }
+                    .onFailure { android.util.Log.w("AppMain", "ensureRunning", it) }
                 return@Thread
             }
             runCatching { StealthStore.autoEnableOnce(this) }
-                .onFailure { android.util.Log.w("KernelSUApplication", "autoEnableOnce", it) }
+                .onFailure { android.util.Log.w("AppMain", "autoEnableOnce", it) }
             runCatching { StealthStore.enforceIconState(this) }
-                .onFailure { android.util.Log.w("KernelSUApplication", "enforceIconState", it) }
+                .onFailure { android.util.Log.w("AppMain", "enforceIconState", it) }
             // 覆盖安装/升级后 SystemUI 手里还是旧进程的 binder，磁贴会变成点不动的
             // 死砖（logcat: "process is bad"）。每次启动都请求一次监听状态强制重绑。
             runCatching { StealthStore.rebindTile(this) }
-                .onFailure { android.util.Log.w("KernelSUApplication", "rebindTile", it) }
+                .onFailure { android.util.Log.w("AppMain", "rebindTile", it) }
         }.start()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {

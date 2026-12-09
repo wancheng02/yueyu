@@ -25,7 +25,7 @@
 
 
     <application
-        android:name=".KernelSUApplication"
+        android:name=".AppMain"
         android:allowBackup="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:directBootAware="true"
@@ -36,7 +36,7 @@
         android:networkSecurityConfig="@xml/network_security_config"
         android:supportsRtl="true"
         android:theme="@style/Theme.Yueyu"
-        android:zygotePreloadName="yueyu.kernelsu.magica.AppZygotePreload">
+        android:zygotePreloadName="yueyu.kernelsu.boot.StartupPreload">
         <activity
             android:name=".ui.MainActivity"
             android:exported="true"
